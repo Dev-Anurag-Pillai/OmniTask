@@ -538,3 +538,66 @@ test("Human-like cursor gliding, click ripple, and typing speed prefs work and r
   motor.dispose();
   abortMotor.dispose();
 });
+
+test("Ollama router disables thinking by default, retries without think on HTTP 400, keeps model warm, and never retries timeouts", async () => {
+  const { createLLMRouter, toOllamaPayload } = require("../src/omnitask/motor/llm/router");
+
+  const payload = toOllamaPayload({
+    model: "qwen3.5:4b",
+    jsonMode: true,
+    maxTokens: 512,
+    temperature: 0.2,
+    messages: [{ role: "user", content: "hi" }],
+  });
+  assert.equal(payload.think, false);
+  assert.equal(payload.keep_alive, "10m");
+  assert.equal(payload.options.num_predict, 512);
+  assert.equal(payload.options.temperature, 0.2);
+
+  // Backwards-compat: if an older Ollama rejects `think`, retry once without it.
+  const sentBodies = [];
+  const compatRouter = createLLMRouter({
+    request: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      sentBodies.push(body);
+      if ("think" in body) {
+        return new Response(JSON.stringify({ error: "model does not support think" }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ message: { content: "{\"ok\":true}" } }), { status: 200 });
+    },
+    wait: async () => {},
+  });
+  const res = await compatRouter.complete({
+    protocol: "ollama",
+    model: "legacy-vision",
+    jsonMode: true,
+    messages: [{ role: "user", content: "hi" }],
+  });
+  assert.equal(res.text, "{\"ok\":true}");
+  assert.equal(sentBodies.length, 2);
+  assert.equal("think" in sentBodies[0], true);
+  assert.equal("think" in sentBodies[1], false);
+
+  // TimeoutError must not trigger extra retries.
+  let timeoutCalls = 0;
+  const timeoutRouter = createLLMRouter({
+    request: async () => {
+      timeoutCalls++;
+      const err = Error("timed out");
+      err.name = "TimeoutError";
+      throw err;
+    },
+    wait: async () => {},
+  });
+  await assert.rejects(
+    () =>
+      timeoutRouter.complete({
+        protocol: "ollama",
+        model: "slow-model",
+        timeoutMs: 1000,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    /timed out/i,
+  );
+  assert.equal(timeoutCalls, 1);
+});

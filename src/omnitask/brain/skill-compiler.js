@@ -220,12 +220,14 @@ function createSkillCompiler({ llm, memory } = {}) {
       ].join("\n\n");
 
       try {
+        const isLocal = ["ollama", "lmstudio", "local_gguf"].includes(llmConfig.protocol);
         const res = await llm.complete({
           ...llmConfig,
           jsonMode: true,
           temperature: 0.2,
-          maxRetries: 1,
-          timeoutMs: 20000,
+          maxRetries: isLocal ? 0 : 1,
+          timeoutMs: isLocal ? 60_000 : 20_000,
+          maxTokens: 2048,
           messages: [
             { role: "system", content: COMPILER_SYSTEM_PROMPT },
             { role: "user", content: prompt },

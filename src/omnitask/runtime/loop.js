@@ -1021,6 +1021,7 @@ function createAutonomousRuntime({
             : await motor.llm.complete({
                 ...llmConfig,
                 jsonMode: true,
+                maxTokens: 768,
                 signal: motor.safety.getSignal(),
                 onRetry: ({ attempt, maxRetries, status, waitMs, detail }) => {
                   recordTrace(

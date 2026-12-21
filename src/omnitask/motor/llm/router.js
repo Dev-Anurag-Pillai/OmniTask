@@ -94,7 +94,12 @@ async function fetchWithRetry(request, url, init, { maxRetries = 2, signal, onRe
       });
       await wait(waitMs, undefined, { signal });
     } catch (error) {
-      if (signal?.aborted || error?.name === "AbortError" || attempt >= maxRetries) {
+      if (
+        signal?.aborted ||
+        error?.name === "AbortError" ||
+        error?.name === "TimeoutError" ||
+        attempt >= maxRetries
+      ) {
         throw error;
       }
       const waitMs = Math.min(6000, 1000 * Math.pow(2, attempt));
@@ -267,8 +272,12 @@ function toOllamaPayload(req) {
   const payload = {
     model: req.model,
     stream: false,
+    keep_alive: req.keepAlive || "10m",
     messages,
     ...(req.jsonMode ? { format: "json" } : {}),
+    // Disable verbose chain-of-thought reasoning on local thinking models by default
+    // so vision/JSON steps finish in seconds instead of timing out in message.thinking.
+    ...(req.think !== undefined ? { think: !!req.think } : { think: false }),
   };
   if (Array.isArray(req.tools) && req.tools.length) {
     payload.tools = req.tools.map((t) => ({
@@ -280,9 +289,10 @@ function toOllamaPayload(req) {
       },
     }));
   }
-  if (typeof req.temperature === "number") {
-    payload.options = { temperature: req.temperature };
-  }
+  const options = {};
+  if (typeof req.temperature === "number") options.temperature = req.temperature;
+  if (Number.isFinite(req.maxTokens) && req.maxTokens > 0) options.num_predict = Math.round(req.maxTokens);
+  if (Object.keys(options).length) payload.options = options;
   return payload;
 }
 
@@ -443,10 +453,12 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
       throw Error("Cloud proxy models are disabled in local loopback mode.");
     }
 
-    const signal = combineSignal(merged.signal, merged.timeoutMs || 35000);
+    const defaultTimeoutMs = proto.category === "local" ? 90_000 : 35_000;
+    const effectiveTimeoutMs = merged.timeoutMs || defaultTimeoutMs;
+    const signal = combineSignal(merged.signal, effectiveTimeoutMs);
     const apiKey = String(merged.apiKey || "").trim();
     const retryOpts = {
-      maxRetries: merged.maxRetries ?? 2,
+      maxRetries: merged.maxRetries ?? (proto.category === "local" ? 1 : 2),
       signal,
       onRetry: merged.onRetry,
       wait,
@@ -522,7 +534,8 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
       }
 
       if (proto.id === "ollama") {
-        const res = await fetchWithRetry(
+        let ollamaBody = toOllamaPayload({ ...merged, model });
+        let res = await fetchWithRetry(
           request,
           `${baseUrl}/api/chat`,
           {
@@ -530,10 +543,31 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
             redirect: "error",
             signal,
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(toOllamaPayload({ ...merged, model })),
+            body: JSON.stringify(ollamaBody),
           },
           retryOpts,
         );
+        // Backwards compatibility: older Ollama builds or non-thinking models may reject `think`.
+        if (!res.ok && res.status === 400 && "think" in ollamaBody) {
+          const detail = await readApiErrorDetail(res);
+          if (/think/i.test(detail)) {
+            delete ollamaBody.think;
+            res = await fetchWithRetry(
+              request,
+              `${baseUrl}/api/chat`,
+              {
+                method: "POST",
+                redirect: "error",
+                signal,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(ollamaBody),
+              },
+              retryOpts,
+            );
+          } else {
+            throw Error(`Ollama returned HTTP 400${detail ? `: ${detail}` : "."}`);
+          }
+        }
         if (!res.ok) {
           const detail = await readApiErrorDetail(res);
           throw Error(`Ollama returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
@@ -547,8 +581,14 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
               arguments: safeJsonParse(tc.function?.arguments ?? tc.arguments, {}),
             }))
           : [];
+        const text =
+          typeof message.content === "string" && message.content.length > 0
+            ? message.content
+            : typeof message.thinking === "string"
+              ? message.thinking
+              : "";
         return {
-          text: typeof message.content === "string" ? message.content : "",
+          text,
           toolCalls,
           raw: data,
           usage: {
@@ -700,7 +740,7 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
     } catch (error) {
       if (error?.name === "TimeoutError") {
         throw Error(
-          `Request timed out after ${Math.round((merged.timeoutMs || 35000) / 1000)}s waiting for model "${model}". The model may be overloaded — try again or pick another model in Settings.`,
+          `Request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s waiting for model "${model}". The model may be overloaded — try again or pick another model in Settings.`,
         );
       }
       throw Error(redactError(error.message, apiKey));
@@ -751,11 +791,12 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
       if (selectedModel) {
         const start = Date.now();
         try {
+          const isLocal = ["ollama", "lmstudio", "local_gguf"].includes(config.protocol);
           await complete({
             ...config,
             model: selectedModel,
             maxRetries: 0,
-            timeoutMs: 12000,
+            timeoutMs: isLocal ? 30_000 : 12_000,
             maxTokens: 16,
             messages: [{ role: "user", content: "Reply OK" }],
           });
