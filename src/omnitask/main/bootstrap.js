@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const path = require("node:path");
 const {
   app,
@@ -42,20 +43,52 @@ let overlayWin = null;
 let quitting = false;
 let motor = null;
 let scheduler = null;
+let logFilePath = null;
+
+function writeLog(level, msg) {
+  if (!logFilePath) return;
+  try {
+    const line = `[${new Date().toISOString()}] [${level}] ${String(msg || "").slice(0, 1200)}\n`;
+    if (fs.existsSync(logFilePath) && fs.statSync(logFilePath).size > 1_000_000) {
+      fs.writeFileSync(logFilePath, line, "utf8");
+    } else {
+      fs.appendFileSync(logFilePath, line, "utf8");
+    }
+  } catch {
+    // Ignore log write failures.
+  }
+}
+
+process.on("uncaughtException", (err) => {
+  writeLog("UNCAUGHT", err?.stack || err?.message || String(err));
+  console.error("[OmniTask] Uncaught exception:", err);
+});
+process.on("unhandledRejection", (reason) => {
+  writeLog("UNHANDLED", reason?.stack || reason?.message || String(reason));
+  console.error("[OmniTask] Unhandled rejection:", reason);
+});
 
 function broadcast(channel, payload) {
   for (const win of [studioWin, omniBarWin]) {
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(channel, payload);
+    try {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    } catch {
+      // Ignore send to closing window.
     }
   }
 }
 
 function sendOverlay(eventName, ...args) {
-  if (!overlayWin || overlayWin.isDestroyed()) return;
-  if (eventName === "mark" && !overlayWin.isVisible()) overlayWin.showInactive();
-  if (eventName === "clear" && overlayWin.isVisible()) overlayWin.hide();
-  overlayWin.webContents.send(eventName, ...args);
+  try {
+    if (!overlayWin || overlayWin.isDestroyed() || overlayWin.webContents.isDestroyed()) return;
+    if (eventName === "mark" && !overlayWin.isVisible()) overlayWin.showInactive();
+    if (eventName === "clear" && overlayWin.isVisible()) overlayWin.hide();
+    overlayWin.webContents.send(eventName, ...args);
+  } catch (err) {
+    writeLog("OVERLAY_ERR", err?.message || String(err));
+  }
 }
 
 function focusStudio() {
@@ -133,9 +166,22 @@ function initApp() {
   }
 
   const userDataDir = app.getPath("userData");
+  if (!SMOKE_MODE) {
+    logFilePath = path.join(userDataDir, "omnitask.log");
+    writeLog("INFO", `OmniTask starting (v${app.getVersion()}, electron node ${process.version})`);
+  }
   const dbPath = SMOKE_MODE ? ":memory:" : path.join(userDataDir, "omnitask.db");
   db = openDatabase(dbPath);
   const memory = createMemoryStore(db);
+  // Clean up any zombie 'running' entries left behind by a prior unexpected close.
+  for (const stale of memory.listRuns({ limit: 50 })) {
+    if (stale.status === "running") {
+      memory.updateRun(stale.id, {
+        status: "stopped",
+        summary: "Previous run ended unexpectedly.",
+      });
+    }
+  }
   const secrets = createSecretStore({ safeStorage, memory });
 
   const getLlmConfig = ({ redactKey = false } = {}) => {
@@ -197,29 +243,31 @@ function initApp() {
 
   const compiler = createSkillCompiler({ llm: motor.llm, memory });
   const coaching = createCoachingEngine({ memory });
-  let studioHiddenForRun = false;
+  let studioMinimizedForRun = false;
   const runtime = createAutonomousRuntime({
     motor,
     memory,
     screenshotsDir: SMOKE_MODE ? null : path.join(userDataDir, "screenshots"),
     clipboard,
     onEvent: (evt) => {
-      const hideDuringRuns = memory.getSetting("hideWindowDuringRuns", false);
-      if (!SMOKE_MODE && hideDuringRuns) {
+      const minimizeDuringRuns = memory.getSetting("hideWindowDuringRuns", false);
+      if (!SMOKE_MODE && minimizeDuringRuns) {
         if (evt.type === "run_started") {
           const mode = evt.run?.autonomyMode;
           if (mode === "supervised" || mode === "autonomous") {
-            if (studioWin && !studioWin.isDestroyed() && studioWin.isVisible()) {
-              studioWin.hide();
-              studioHiddenForRun = true;
+            if (studioWin && !studioWin.isDestroyed() && studioWin.isVisible() && !studioWin.isMinimized()) {
+              // Minimize to taskbar instead of hiding so the user always sees OmniTask is still open.
+              studioWin.minimize();
+              studioMinimizedForRun = true;
             }
             if (omniBarWin && !omniBarWin.isDestroyed()) {
               omniBarWin.showInactive();
             }
           }
         } else if (evt.type === "run_finished" || evt.type === "interrupt") {
-          if (studioHiddenForRun && studioWin && !studioWin.isDestroyed()) {
-            studioHiddenForRun = false;
+          if (studioMinimizedForRun && studioWin && !studioWin.isDestroyed()) {
+            studioMinimizedForRun = false;
+            if (studioWin.isMinimized()) studioWin.restore();
             studioWin.show();
             studioWin.focus();
           }
@@ -282,6 +330,15 @@ function initApp() {
       }
     },
   });
+
+  const attachCrashLog = (name, win) => {
+    win?.webContents?.on("render-process-gone", (_e, details) => {
+      writeLog("RENDER_GONE", `${name}: reason=${details?.reason} exitCode=${details?.exitCode}`);
+    });
+  };
+  attachCrashLog("overlay", overlayWin);
+  attachCrashLog("omnibar", omniBarWin);
+  attachCrashLog("studio", studioWin);
 
   const attachLocalEscape = (win) => {
     win?.webContents?.on("before-input-event", (_e, input) => {

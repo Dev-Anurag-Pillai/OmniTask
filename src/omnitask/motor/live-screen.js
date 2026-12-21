@@ -162,6 +162,13 @@ function createLiveScreen({
     });
     captureWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     captureWin.webContents.on("will-navigate", (e) => e.preventDefault());
+    captureWin.webContents.on("render-process-gone", () => {
+      active = false;
+      pushActive = false;
+      mode = "capturer-fallback";
+      rejectAllPending("Live capture renderer crashed; falling back.");
+      captureWin = null;
+    });
     captureWin.on("closed", () => {
       active = false;
       pushActive = false;
@@ -206,19 +213,20 @@ function createLiveScreen({
     return startPromise;
   }
 
-  async function grabFrame({ maxWidth = 1280, quality = 0.72, cropBox } = {}) {
+  async function grabFrame({ maxWidth = 1280, quality = 0.72, cropBox, annotateGrid = false } = {}) {
     const t0 = Date.now();
     if (canUseDxgi() && !active) {
       await start({ maxWidth });
     }
     if (active && mode === "dxgi-stream") {
       try {
-        const data = await sendCommand("grab", { maxWidth, quality, cropBox }, 3000);
+        const data = await sendCommand("grab", { maxWidth, quality, cropBox, annotateGrid }, 3000);
         frameCount++;
         lastGrabMs = Number(data.grabMs) || Date.now() - t0;
         totalGrabMs += lastGrabMs;
         const result = {
           image: data.image || "",
+          ...(data.annotatedImage ? { annotatedImage: data.annotatedImage } : {}),
           width: data.width,
           height: data.height,
           videoWidth: data.videoWidth,

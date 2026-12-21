@@ -686,3 +686,91 @@ test("live_websocket blocks premature finish_job until complete_stage marks all 
   motor.dispose();
   db.close();
 });
+
+test("Runtime blocks self-window clicks, protects internal _ memory keys, and recovers from failed launch_app", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({
+    name: "Open external app",
+    autonomyMode: "autonomous",
+    maxSteps: 6,
+    playbook: {
+      goal: "Open notepad and confirm",
+      context: "",
+      stages: [{ id: "s1", title: "Open notepad", intent: "Launch", guidance: "", verifyCondition: "Opened", parameters: [] }],
+      adaptabilityNotes: [],
+      errorPolicy: "",
+    },
+  });
+
+  let clicks = 0;
+  const motor = createOmniMotor({
+    driver: {
+      move: async () => {},
+      click: async () => { clicks++; },
+      press: async () => {},
+      cursorPixels: () => ({ x: 0, y: 0 }),
+    },
+    wait: async () => {},
+  });
+  motor.apps.launchApp = async (name) => {
+    if (name === "missing_app") throw Error("Application not found: missing_app");
+    return { launched: true, name };
+  };
+  motor.captureScreen = async () => ({
+    image: "data:image/jpeg;base64,AAAA",
+    bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    activeWindow: { title: "OmniTask", bounds: { x: 100, y: 50, width: 800, height: 800 } },
+    controls: [],
+  });
+  motor.diffFrames = () => false;
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+  const hintsSeen = [];
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async ({ stepIndex, recoveryHint }) => {
+        if (recoveryHint) hintsSeen.push(recoveryHint);
+        if (stepIndex === 0) {
+          return {
+            observation: "OmniTask focused",
+            reasoning: "Try clicking inside OmniTask",
+            memoryOps: [{ op: "set", key: "_stage_progress", value: "CORRUPTED" }],
+            action: { type: "click", x: 500, y: 500, targetLabel: "Run button" },
+          };
+        }
+        if (stepIndex === 1) {
+          return {
+            observation: "Blocked self-click",
+            reasoning: "Try launching unknown app",
+            action: { type: "launch_app", text: "missing_app" },
+          };
+        }
+        if (stepIndex === 2) {
+          return {
+            observation: "Recovered from launch_app error",
+            reasoning: "Press Windows key instead",
+            stageStatus: "completed",
+            action: { type: "press", text: "meta" },
+          };
+        }
+        return {
+          observation: "Done",
+          reasoning: "Recovered",
+          action: { type: "done", summary: "Recovered safely." },
+        };
+      },
+    },
+  });
+
+  assert.equal(clicks, 0, "Click inside OmniTask Studio must be blocked");
+  assert.equal(res.run.status, "completed", "Failed launch_app must recover instead of aborting the run");
+  assert.ok(hintsSeen.some((h) => h.includes("Blocked click inside OmniTask")));
+  assert.ok(hintsSeen.some((h) => h.includes("Application not found: missing_app")));
+  const latestMem = memory.memorySnapshot(res.run.id);
+  assert.equal(typeof latestMem._stage_progress, "object", "Internal _stage_progress must never be overwritten by LLM");
+  db.close();
+});

@@ -79,7 +79,8 @@ function createScreenAdapter({
         const delta = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
         if (delta > 36) diffPixels++;
       }
-      return diffPixels / Math.max(1, totalPixels) < 0.005;
+      const threshold = area ? 0.005 : 0.012;
+      return diffPixels / Math.max(1, totalPixels) < threshold;
     } catch {
       return false;
     }
@@ -145,7 +146,7 @@ function createScreenAdapter({
     const t0 = Date.now();
     const mode = options.mode || "display";
     const includeControls = options.includeControls !== false;
-    const controlsTimeoutMs = Number.isFinite(options.controlsTimeoutMs) ? options.controlsTimeoutMs : 450;
+    const controlsTimeoutMs = Number.isFinite(options.controlsTimeoutMs) ? options.controlsTimeoutMs : 900;
     const physicalBounds = getPhysicalBounds();
     const scaleFactor = electron?.screen ? electron.screen.getPrimaryDisplay().scaleFactor || 1 : 1;
 
@@ -163,6 +164,7 @@ function createScreenAdapter({
             maxWidth: options.maxWidth || 1280,
             quality: options.quality ?? 0.72,
             cropBox: options.cropBox,
+            annotateGrid: !!options.annotateGrid,
           });
 
     const activeWindowPromise = apps ? apps.getActiveWindow().catch(() => null) : Promise.resolve(null);
@@ -219,6 +221,7 @@ function createScreenAdapter({
 
     return {
       image,
+      ...(frameRes?.annotatedImage ? { annotatedImage: frameRes.annotatedImage } : {}),
       bounds: physicalBounds,
       scaleFactor,
       activeWindow,

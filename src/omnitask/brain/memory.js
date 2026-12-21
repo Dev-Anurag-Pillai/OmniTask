@@ -325,9 +325,21 @@ function createMemoryStore(db) {
 
   // -------- Tier 3: Permanent Learned Rules (WHEN -> DO) --------
   function addRule(jobId, { situation, behavior, source = "manual", active = true }) {
-    const sit = String(situation || "").trim();
-    const beh = String(behavior || "").trim();
+    let sit = String(situation || "").trim().replace(/^WHEN\s+/i, "");
+    let beh = String(behavior || "").trim().replace(/^DO\s+/i, "");
+    // Clean malformed rules where a model stuffed "-> DO ..." inside situation.
+    const arrowIdx = sit.search(/\s*->\s*DO\s+/i);
+    if (arrowIdx > 0) {
+      sit = sit.slice(0, arrowIdx).trim();
+    }
     if (!sit || !beh) throw Error("Learned rule requires both situation (WHEN) and behavior (DO).");
+    // Deduplicate identical active rules (case-insensitive) to avoid prompt bloat.
+    const existing = listRules(jobId, { includeInactive: false }).find(
+      (r) =>
+        r.situation.trim().toLowerCase() === sit.toLowerCase() &&
+        r.behavior.trim().toLowerCase() === beh.toLowerCase(),
+    );
+    if (existing) return existing;
     const id = uid("rule");
     const ts = nowIso();
     db.run(

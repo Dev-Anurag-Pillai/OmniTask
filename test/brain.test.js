@@ -46,6 +46,13 @@ test("Two unrelated jobs compile into identical domain-agnostic Living Skill sch
   assert.equal(combined.stages.length, 2);
   assert.ok(combined.goal.includes("Process every folder item end to end"));
   assert.ok(combined.goal.includes("Click plus button"));
+
+  // Learned rules deduplicate identical entries and strip malformed "WHEN ... -> DO ..." wrappers
+  const r1 = memory.addRule(jobA.id, { situation: "WHEN popup appears -> DO close it", behavior: "DO press Escape" });
+  const r2 = memory.addRule(jobA.id, { situation: "popup appears", behavior: "press Escape" });
+  assert.equal(r1.id, r2.id);
+  assert.equal(r1.situation, "popup appears");
+  assert.equal(r1.behavior, "press Escape");
   db.close();
 });
 

@@ -11,6 +11,48 @@
   diffCanvas.width = diffW;
   diffCanvas.height = diffH;
   const diffCtx = diffCanvas.getContext("2d", { willReadFrequently: true });
+  const gridCanvas = document.createElement("canvas");
+  const gridCtx = gridCanvas.getContext("2d", { willReadFrequently: false });
+
+  function renderAnnotatedGrid(sourceCanvas, outW, outH, quality) {
+    if (gridCanvas.width !== outW || gridCanvas.height !== outH) {
+      gridCanvas.width = outW;
+      gridCanvas.height = outH;
+    }
+    gridCtx.drawImage(sourceCanvas, 0, 0, outW, outH);
+    gridCtx.save();
+    // Faint 0-1000 normalized ruler grid so vision models read exact click coordinates.
+    gridCtx.strokeStyle = "rgba(255, 80, 80, 0.22)";
+    gridCtx.lineWidth = 1;
+    gridCtx.font = "bold 11px ui-monospace, Consolas, monospace";
+    gridCtx.textBaseline = "top";
+    for (let v = 100; v <= 900; v += 100) {
+      const x = Math.round((v * outW) / 1000) + 0.5;
+      const y = Math.round((v * outH) / 1000) + 0.5;
+      gridCtx.beginPath();
+      gridCtx.moveTo(x, 0);
+      gridCtx.lineTo(x, outH);
+      gridCtx.stroke();
+      gridCtx.beginPath();
+      gridCtx.moveTo(0, y);
+      gridCtx.lineTo(outW, y);
+      gridCtx.stroke();
+      // Top ruler badge
+      const label = String(v);
+      const tw = gridCtx.measureText(label).width;
+      gridCtx.fillStyle = "rgba(0, 0, 0, 0.65)";
+      gridCtx.fillRect(x - tw / 2 - 2, 2, tw + 4, 14);
+      gridCtx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      gridCtx.fillText(label, x - tw / 2, 3);
+      // Left ruler badge
+      gridCtx.fillStyle = "rgba(0, 0, 0, 0.65)";
+      gridCtx.fillRect(2, y - 7, tw + 4, 14);
+      gridCtx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      gridCtx.fillText(label, 4, y - 6);
+    }
+    gridCtx.restore();
+    return gridCanvas.toDataURL("image/jpeg", quality);
+  }
 
   let stream = null;
   let width = 1280;
@@ -103,7 +145,7 @@
     };
   }
 
-  function grab({ quality = 0.72, maxWidth, cropBox } = {}) {
+  function grab({ quality = 0.72, maxWidth, cropBox, annotateGrid = false } = {}) {
     if (!stream || !video.videoWidth || !video.videoHeight) {
       throw Error("Live screen stream is not active.");
     }
@@ -118,6 +160,7 @@
     }
 
     let image = "";
+    let annotatedImage = "";
     let sig = null;
     if (cropBox && Number.isFinite(cropBox.x) && Number.isFinite(cropBox.y) && cropBox.w > 0 && cropBox.h > 0) {
       const sx = Math.max(0, Math.floor((cropBox.x * video.videoWidth) / 1000));
@@ -144,6 +187,9 @@
       // Draw the 4K video surface once, then downsample the 64x36 diff signature from frameCanvas.
       frameCtx.drawImage(video, 0, 0, outW, outH);
       image = frameCanvas.toDataURL("image/jpeg", quality);
+      if (annotateGrid) {
+        annotatedImage = renderAnnotatedGrid(frameCanvas, outW, outH, quality);
+      }
       sig = computeSignature(frameCanvas);
     }
 
@@ -154,6 +200,7 @@
     return {
       ok: true,
       image,
+      ...(annotatedImage ? { annotatedImage } : {}),
       width: cropBox ? undefined : outW,
       height: cropBox ? undefined : outH,
       videoWidth: video.videoWidth,

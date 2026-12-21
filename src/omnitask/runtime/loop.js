@@ -24,11 +24,14 @@ const RUNTIME_SYSTEM_PROMPT = `You are OmniTask's autonomous execution brain.
 Execute ANY trained job across ANY desktop app, browser, spreadsheet, terminal, or remote session using the Observe -> Think -> Act -> Verify loop on a live screen feed.
 Follow the job's Living Skill Playbook in FULL order, obey ALL permanent WHEN -> DO rules, and use working memory ops to track dynamic state across apps and loops.
 
-CRITICAL STAGE RULES:
-- Execute EVERY stage in the STAGE PROGRESS checklist from first to last.
+CRITICAL STAGE & PRECISION RULES:
+- Execute EVERY stage in the STAGE PROGRESS checklist strictly in order, one current [→] stage at a time.
 - Do NOT return action.type="done" just because Stage 1 or the job title finished. Only return "done" when ALL playbook stages are completed and verified.
-- Set "stageStatus": "completed" when the current stage's verifyCondition is visibly confirmed (or pass "completedStageIds": ["id1", ...] if multiple stages finished or were already satisfied on screen). Otherwise set "stageStatus": "in_progress".
-- If the active window is "OmniTask" itself, DO NOT click OmniTask's Run, Stop, Eye, Mic, or prompt buttons — use OS shortcuts ("meta", "meta+i"), launch_app, focus_window, or click the taskbar/target app instead.
+- Set "stageStatus": "completed" ONLY when the current stage's verifyCondition is visibly confirmed on screen (or pass "completedStageIds": ["id1", ...] if multiple stages finished). Otherwise set "stageStatus": "in_progress".
+- COORDINATE GRID: The screenshot has faint 0–1000 ruler lines and number badges (100, 200, ..., 900) along the top and left edges. Read exact x (horizontal) and y (vertical) coordinates directly from those ruler lines — do NOT guess blindly! When UI CONTROLS lists a matching control, prefer its exact (x, y) center.
+- SELF-WINDOW GUARD: If the active window is "OmniTask" itself, DO NOT click or type inside OmniTask's window — use OS shortcuts ("meta", "meta+i"), launch_app, focus_window, or click outside OmniTask (such as the Windows taskbar at the bottom).
+- Before typing text, make sure the target input field is focused (or batch click on the field -> type -> enter).
+- Do NOT invent working-memory keys starting with "_".
 
 You can interact via:
 - Real desktop GUI input: click/double_click/right_click/drag/scroll (0-1000 screen coordinates), type (text), press (keyboard shortcut or single key like "meta", "meta+i", "ctrl+l", "enter", "escape").
@@ -184,14 +187,53 @@ function buildLiveTools(job) {
   return tools;
 }
 
+function formatRulesBlock(rules) {
+  const unique = [];
+  const seen = new Set();
+  for (const r of Array.isArray(rules) ? rules : []) {
+    const key = `${String(r.situation || "").trim().toLowerCase()}|${String(r.behavior || "").trim().toLowerCase()}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(r);
+  }
+  return unique.slice(0, 20).map((r, i) => `${i + 1}. WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)";
+}
+
 function applyMemoryOps(memory, runId, jobId, ops) {
   if (!Array.isArray(ops)) return;
   for (const op of ops) {
     if (!op || !op.key) continue;
-    if (op.op === "set") memory.memorySet(runId, jobId, op.key, op.value);
-    else if (op.op === "append") memory.memoryAppend(runId, jobId, op.key, op.value);
-    else if (op.op === "delete") memory.memoryDelete(runId, op.key);
+    const key = String(op.key).trim();
+    // Protect internal runtime keys (_stage_progress, _last_utility_result, etc.).
+    if (!key || key.startsWith("_")) continue;
+    if (op.op === "set") memory.memorySet(runId, jobId, key, op.value);
+    else if (op.op === "append") memory.memoryAppend(runId, jobId, key, op.value);
+    else if (op.op === "delete") memory.memoryDelete(runId, key);
   }
+}
+
+function clampGrid(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 500;
+  return Math.max(0, Math.min(1000, Math.round(n)));
+}
+
+function isActionInsideSelfWindow(frame, action, job) {
+  const title = String(frame?.activeWindow?.title || "");
+  if (!/^omnitask\b/i.test(title)) return false;
+  if (/\bomnitask\b/i.test(String(job?.playbook?.goal || ""))) return false;
+  const type = String(action?.type || "");
+  if (type === "type") return true;
+  if (!["click", "double_click", "right_click"].includes(type)) return false;
+  const wb = frame?.activeWindow?.bounds;
+  const sb = frame?.bounds;
+  if (!wb || !sb || !sb.width || !sb.height) return false;
+  const gx = clampGrid(action.x);
+  const gy = clampGrid(action.y);
+  const px = sb.x + (gx * sb.width) / 1000;
+  const py = sb.y + (gy * sb.height) / 1000;
+  // Allow clicking outside OmniTask's rectangle (e.g., Windows taskbar below it).
+  return px >= wb.x && px <= wb.x + wb.width && py >= wb.y && py <= wb.y + wb.height;
 }
 
 function buildStepPrompt({
@@ -240,7 +282,7 @@ function buildStepPrompt({
     job.playbook?.adaptabilityNotes?.length
       ? `ADAPTABILITY NOTES:\n${job.playbook.adaptabilityNotes.map((n) => `- ${n}`).join("\n")}`
       : "",
-    `PERMANENT LEARNED RULES (ALWAYS OBEY):\n${rules.map((r, i) => `${i + 1}. WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)"}`,
+    `PERMANENT LEARNED RULES (ALWAYS OBEY):\n${formatRulesBlock(rules)}`,
     `WORKING MEMORY:\n${JSON.stringify(memoryEntries, null, 2)}`,
     `RECENT STEPS:\n${history.slice(-10).map((h) => `#${h.stepIndex + 1} [${h.verifyStatus}] ${h.action?.type}: ${h.thinkReason} (${h.verifyDetail})`).join("\n") || "(first step)"}`,
     `ACTIVE WINDOW: ${activeTitle} (${frame.activeWindow?.processName || ""})`,
@@ -270,58 +312,79 @@ function createAutonomousRuntime({
   async function executeAction(job, action, autonomyMode, frame) {
     const type = action?.type;
 
-    if (type === "wait") {
-      await wait(Math.min(5000, Math.max(100, Number(action.ms) || 500)));
-      return { ok: true, detail: "Waited." };
-    }
-    if (type === "click") {
-      await motor.pointer.click({ x: Number(action.x), y: Number(action.y) });
-      return { ok: true, detail: `Clicked ${action.targetLabel || `(${action.x}, ${action.y})`}.` };
-    }
-    if (type === "double_click") {
-      await motor.pointer.doubleClick({ x: Number(action.x), y: Number(action.y) });
-      return { ok: true, detail: `Double-clicked ${action.targetLabel || `(${action.x}, ${action.y})`}.` };
-    }
-    if (type === "right_click") {
-      await motor.pointer.rightClick({ x: Number(action.x), y: Number(action.y) });
-      return { ok: true, detail: `Right-clicked ${action.targetLabel || `(${action.x}, ${action.y})`}.` };
-    }
-    if (type === "drag") {
-      await motor.pointer.drag(
-        { x: Number(action.x), y: Number(action.y) },
-        { x: Number(action.toX), y: Number(action.toY) },
-      );
-      return { ok: true, detail: `Dragged to (${action.toX}, ${action.toY}).` };
-    }
-    if (type === "scroll") {
-      const point = Number.isFinite(action.x) && Number.isFinite(action.y)
-        ? { x: Number(action.x), y: Number(action.y) }
-        : undefined;
-      await motor.pointer.scroll(Number(action.dy) || 240, point);
-      return { ok: true, detail: `Scrolled ${action.dy || 240}.` };
-    }
-    if (type === "type") {
-      await motor.keyboard.type(String(action.text || ""));
-      return { ok: true, detail: `Typed ${String(action.text || "").length} character(s).` };
-    }
-    if (type === "press") {
-      await motor.keyboard.press(String(action.text || ""));
-      return { ok: true, detail: `Pressed ${action.text}.` };
-    }
-    if (type === "launch_app") {
-      const launched = await motor.apps.launchApp(String(action.text || ""), action.args);
-      return { ok: launched.launched, detail: `Launched ${launched.name}.` };
-    }
-    if (type === "focus_window") {
-      const focused = await motor.apps.focusWindow(String(action.text || ""));
-      return { ok: focused, detail: focused ? `Focused "${action.text}".` : `Window "${action.text}" not found.` };
-    }
-    if (["clipboard_read", "clipboard_write", "fs_list", "fs_read_text", "fs_mkdir", "fs_write_text", "fs_append_text", "fs_move", "utility_exec"].includes(type)) {
-      const res = await osUtils.runUtility(job, action, { autonomyMode });
-      return { ok: res.ok, detail: JSON.stringify(res.result).slice(0, 400), utilityResult: res.result };
+    // Never allow accidental clicks/typing inside OmniTask Studio during unrelated jobs.
+    if (isActionInsideSelfWindow(frame, action, job)) {
+      return {
+        ok: false,
+        detail:
+          `Blocked ${type} inside OmniTask's own window. ` +
+          `Use press "meta", launch_app (alias/URI/exe), focus_window, or click outside OmniTask (e.g. taskbar).`,
+      };
     }
 
-    return { ok: false, detail: `Unsupported action type: ${type || "unknown"} (window: ${frame?.activeWindow?.title || "unknown"}).` };
+    try {
+      if (type === "wait") {
+        await wait(Math.min(5000, Math.max(100, Number(action.ms) || 500)));
+        return { ok: true, detail: "Waited." };
+      }
+      if (type === "click") {
+        const x = clampGrid(action.x);
+        const y = clampGrid(action.y);
+        await motor.pointer.click({ x, y });
+        return { ok: true, detail: `Clicked ${action.targetLabel || `(${x}, ${y})`}.` };
+      }
+      if (type === "double_click") {
+        const x = clampGrid(action.x);
+        const y = clampGrid(action.y);
+        await motor.pointer.doubleClick({ x, y });
+        return { ok: true, detail: `Double-clicked ${action.targetLabel || `(${x}, ${y})`}.` };
+      }
+      if (type === "right_click") {
+        const x = clampGrid(action.x);
+        const y = clampGrid(action.y);
+        await motor.pointer.rightClick({ x, y });
+        return { ok: true, detail: `Right-clicked ${action.targetLabel || `(${x}, ${y})`}.` };
+      }
+      if (type === "drag") {
+        await motor.pointer.drag(
+          { x: clampGrid(action.x), y: clampGrid(action.y) },
+          { x: clampGrid(action.toX), y: clampGrid(action.toY) },
+        );
+        return { ok: true, detail: `Dragged to (${clampGrid(action.toX)}, ${clampGrid(action.toY)}).` };
+      }
+      if (type === "scroll") {
+        const point = Number.isFinite(action.x) && Number.isFinite(action.y)
+          ? { x: clampGrid(action.x), y: clampGrid(action.y) }
+          : undefined;
+        await motor.pointer.scroll(Number(action.dy) || 240, point);
+        return { ok: true, detail: `Scrolled ${action.dy || 240}.` };
+      }
+      if (type === "type") {
+        await motor.keyboard.type(String(action.text || ""));
+        return { ok: true, detail: `Typed ${String(action.text || "").length} character(s).` };
+      }
+      if (type === "press") {
+        await motor.keyboard.press(String(action.text || ""));
+        return { ok: true, detail: `Pressed ${action.text}.` };
+      }
+      if (type === "launch_app") {
+        const launched = await motor.apps.launchApp(String(action.text || ""), action.args);
+        return { ok: launched.launched, detail: `Launched ${launched.name}.` };
+      }
+      if (type === "focus_window") {
+        const focused = await motor.apps.focusWindow(String(action.text || ""));
+        return { ok: focused, detail: focused ? `Focused "${action.text}".` : `Window "${action.text}" not found.` };
+      }
+      if (["clipboard_read", "clipboard_write", "fs_list", "fs_read_text", "fs_mkdir", "fs_write_text", "fs_append_text", "fs_move", "utility_exec"].includes(type)) {
+        const res = await osUtils.runUtility(job, action, { autonomyMode });
+        return { ok: res.ok, detail: JSON.stringify(res.result).slice(0, 400), utilityResult: res.result };
+      }
+
+      return { ok: false, detail: `Unsupported action type: ${type || "unknown"} (window: ${frame?.activeWindow?.title || "unknown"}).` };
+    } catch (err) {
+      if (motor?.safety?.isAborted?.()) throw err;
+      return { ok: false, detail: `${type} failed: ${err?.message || "Unknown action error."}` };
+    }
   }
 
   async function waitAfterGuiActions({ actions, beforeFrame, signal }) {
@@ -531,7 +594,7 @@ function createAutonomousRuntime({
           : "",
         `JOB GOAL: ${job.playbook?.goal || job.name}`,
         `PLAYBOOK:\n${JSON.stringify(job.playbook, null, 2)}`,
-        `PERMANENT LEARNED RULES:\n${rules.map((r, i) => `${i + 1}. WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)"}`,
+        `PERMANENT LEARNED RULES:\n${formatRulesBlock(rules)}`,
         `WORKING MEMORY:\n${JSON.stringify(memory.memorySnapshot(run.id), null, 2)}`,
         `ACTIVE WINDOW: ${initialFrame.activeWindow?.title || "unknown"}`,
         /^omnitask\b/i.test(String(initialFrame.activeWindow?.title || ""))
@@ -936,6 +999,7 @@ function createAutonomousRuntime({
         const beforeFrame = await motor.captureScreen({
           includeControls: true,
           includeBadges: autonomyMode === "guide",
+          annotateGrid: true,
         });
         recordTrace(
           `Step ${stepIndex + 1} · Frame ${beforeFrame.captureMode || "live"} · ${beforeFrame.captureMs ?? 0}ms`,
@@ -1005,8 +1069,9 @@ function createAutonomousRuntime({
               }),
             },
           ];
-          if (beforeFrame.image) {
-            userContent.push({ type: "image_url", image_url: { url: beforeFrame.image } });
+          const llmImage = beforeFrame.annotatedImage || beforeFrame.image;
+          if (llmImage) {
+            userContent.push({ type: "image_url", image_url: { url: llmImage } });
           }
           const llmRes = await llmConfig.overrideComplete
             ? await llmConfig.overrideComplete({

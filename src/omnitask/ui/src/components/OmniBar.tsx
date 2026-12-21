@@ -7,6 +7,7 @@ export function OmniBar() {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [isRunning, setIsRunning] = useState(false);
+  const [statusText, setStatusText] = useState("");
 
   useEffect(() => {
     call<BootstrapPayload>("omnitask:bootstrap")
@@ -18,9 +19,16 @@ export function OmniBar() {
       .catch(() => {});
 
     const unsub = subscribe("omnitask:event", (evt) => {
-      const type = (evt as { type?: string }).type;
-      if (type === "run_started") setIsRunning(true);
-      if (type === "run_finished" || type === "interrupt") setIsRunning(false);
+      const ev = evt as { type?: string; message?: string };
+      if (ev.type === "run_started") {
+        setIsRunning(true);
+        setStatusText("Starting…");
+      }
+      if (ev.type === "status" && ev.message) setStatusText(ev.message);
+      if (ev.type === "run_finished" || ev.type === "interrupt") {
+        setIsRunning(false);
+        setStatusText("");
+      }
     });
     return unsub;
   }, []);
@@ -42,20 +50,36 @@ export function OmniBar() {
   return (
     <div className="omnibar-wrap">
       <div className="omnibar-pill">
-        <select
-          value={selectedId}
-          onChange={(e) => setSelectedId(e.target.value)}
-        >
-          {jobs.length === 0 ? (
-            <option value="">No saved jobs</option>
-          ) : (
-            jobs.map((j) => (
-              <option key={j.id} value={j.id}>
-                {j.name}
-              </option>
-            ))
-          )}
-        </select>
+        {isRunning && statusText ? (
+          <span
+            style={{
+              flex: 1,
+              fontSize: 12.5,
+              color: "#ececec",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+            title={statusText}
+          >
+            {statusText}
+          </span>
+        ) : (
+          <select
+            value={selectedId}
+            onChange={(e) => setSelectedId(e.target.value)}
+          >
+            {jobs.length === 0 ? (
+              <option value="">No saved jobs</option>
+            ) : (
+              jobs.map((j) => (
+                <option key={j.id} value={j.id}>
+                  {j.name}
+                </option>
+              ))
+            )}
+          </select>
+        )}
 
         <button
           className={`btn btn-sm ${isRunning ? "btn-stop" : "btn-primary"}`}

@@ -434,7 +434,7 @@ export function SettingsView({
                 />
               </label>
               <label className="switch-row muted">
-                <span>Hide window during runs</span>
+                <span>Minimize to taskbar during runs</span>
                 <input
                   type="checkbox"
                   checked={hideWindowDuringRuns}
