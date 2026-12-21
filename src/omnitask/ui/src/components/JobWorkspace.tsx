@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   Eye,
+  EyeOff,
   Mic,
   MicOff,
+  PanelLeftOpen,
   PanelRight,
   Play,
-  Send,
-  ShieldAlert,
   Square,
-  TestTube2,
 } from "lucide-react";
 import { startDictation } from "../voice";
 import type {
@@ -26,19 +26,26 @@ interface JobWorkspaceProps {
   isRunning: boolean;
   isRecording: boolean;
   interruptBanner: string | null;
+  sidebarOpen: boolean;
   inspectorOpen: boolean;
   audioStatus: AudioStatus;
+  onOpenSidebar: () => void;
   onToggleInspector: () => void;
   onRename: (name: string) => Promise<void>;
   onChangeMode: (mode: AutonomyMode) => Promise<void>;
   onTeach: (instruction: string) => Promise<void>;
-  onRun: (modeOverride?: AutonomyMode) => Promise<void>;
-  onStop: () => Promise<void>;
+  onToggleRun: () => Promise<void>;
   onToggleRecord: () => Promise<void>;
   onCoachInterrupt: (situation: string, behavior: string) => Promise<void>;
   onOpenIncidents: () => void;
   onDismissInterrupt: () => void;
 }
+
+const STARTERS = [
+  "Gather notes from an app and summarize them into a file",
+  "Organize incoming files and verify every folder matches",
+  "Check an alert window and take the right recovery action",
+];
 
 export function JobWorkspace({
   detail,
@@ -46,14 +53,15 @@ export function JobWorkspace({
   isRunning,
   isRecording,
   interruptBanner,
+  sidebarOpen,
   inspectorOpen,
   audioStatus,
+  onOpenSidebar,
   onToggleInspector,
   onRename,
   onChangeMode,
   onTeach,
-  onRun,
-  onStop,
+  onToggleRun,
   onToggleRecord,
   onCoachInterrupt,
   onOpenIncidents,
@@ -63,13 +71,18 @@ export function JobWorkspace({
   const [draft, setDraft] = useState("");
   const [dictating, setDictating] = useState(false);
   const [expandedStep, setExpandedStep] = useState<string | null>(null);
-  const [coachSit, setCoachSit] = useState("Encountering this obstacle again");
+  const [coachSit, setCoachSit] = useState("When this obstacle happens again");
   const [coachBeh, setCoachBeh] = useState("");
   const stopDictationRef = useRef<(() => void) | null>(null);
+  const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setTitle(detail.job.name);
   }, [detail.job.id, detail.job.name]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [detail.messages.length, liveSteps.length]);
 
   const openIncidents = detail.incidents.filter((i) => i.status === "open").length;
 
@@ -100,184 +113,213 @@ export function JobWorkspace({
     await onTeach(text);
   }
 
+  const isEmpty = detail.messages.length === 0 && liveSteps.length === 0;
+
   return (
     <div className="workspace">
-      <div className="topbar">
+      <header className="topbar">
         <div className="topbar-left">
+          {!sidebarOpen && (
+            <button className="icon-btn" title="Show sidebar" onClick={onOpenSidebar}>
+              <PanelLeftOpen size={17} />
+            </button>
+          )}
           <input
-            className="job-title-input"
+            className="title-input"
             value={title}
+            aria-label="Job name"
             onChange={(e) => setTitle(e.target.value)}
             onBlur={() => {
               if (title.trim() && title.trim() !== detail.job.name) onRename(title.trim());
             }}
           />
           <select
+            className="mode-select"
+            aria-label="Autonomy mode"
             value={detail.job.autonomyMode}
             onChange={(e) => onChangeMode(e.target.value as AutonomyMode)}
-            title="Autonomy Mode"
           >
             <option value="guide">Guide</option>
             <option value="dry_run">Dry-Run</option>
             <option value="supervised">Supervised</option>
-            <option value="autonomous">Full Autonomous</option>
+            <option value="autonomous">Autonomous</option>
           </select>
-          {detail.schedules.some((s) => s.enabled) && (
-            <span className="badge accent">Scheduled</span>
-          )}
         </div>
 
-        <div className="topbar-actions">
-          <button
-            className={`btn btn-sm ${isRecording ? "btn-danger" : ""}`}
-            onClick={onToggleRecord}
-          >
-            <Eye size={13} /> {isRecording ? "Stop & Learn" : "Watch & Learn"}
-          </button>
-          <button className="btn btn-sm" onClick={() => onRun("dry_run")} disabled={isRunning}>
-            <TestTube2 size={13} /> Dry Run
-          </button>
-          <button className="btn btn-primary btn-sm" onClick={() => onRun()} disabled={isRunning}>
-            <Play size={13} /> Run Now
-          </button>
+        <div className="topbar-right">
           {openIncidents > 0 && (
-            <button className="btn btn-warn btn-sm" onClick={onOpenIncidents}>
-              <ShieldAlert size={13} /> Coach Incidents ({openIncidents})
+            <button className="btn btn-sm" onClick={onOpenIncidents}>
+              {openIncidents} incident{openIncidents > 1 ? "s" : ""}
             </button>
           )}
-          <button className="btn btn-danger btn-sm" onClick={onStop}>
-            <Square size={12} /> Stop (Esc)
+          <button
+            className={`btn btn-sm ${isRunning ? "btn-stop" : "btn-primary"}`}
+            onClick={onToggleRun}
+            title={isRunning ? "Stop execution (Esc)" : "Run job with selected autonomy mode"}
+          >
+            {isRunning ? (
+              <>
+                <Square size={12} fill="currentColor" /> Stop
+              </>
+            ) : (
+              <>
+                <Play size={12} fill="currentColor" /> Run
+              </>
+            )}
           </button>
-          <button className="btn btn-ghost" title="Toggle Brain View" onClick={onToggleInspector}>
-            <PanelRight size={15} />
+          <button
+            className="icon-btn"
+            title={inspectorOpen ? "Hide job details" : "Playbook, memory & schedule"}
+            onClick={onToggleInspector}
+          >
+            <PanelRight size={17} />
           </button>
+        </div>
+      </header>
+
+      <div className="thread-scroll">
+        <div className="thread-inner">
+          {isEmpty ? (
+            <div className="empty-hero">
+              <h1>What should OmniTask learn?</h1>
+              <p>
+                Describe a workflow below, use voice, or click the eye icon in the bar to demonstrate it once on screen.
+              </p>
+              <div className="starter-chips">
+                {STARTERS.map((text) => (
+                  <button key={text} className="starter-chip" onClick={() => setDraft(text)}>
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <>
+              {detail.messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={msg.role === "user" ? "msg-user" : "msg-assistant"}
+                >
+                  {msg.content}
+                </div>
+              ))}
+
+              {liveSteps.map((step) => {
+                const open = expandedStep === step.id;
+                return (
+                  <div key={step.id} className="step-row">
+                    <button
+                      className="step-header"
+                      onClick={() => setExpandedStep(open ? null : step.id)}
+                    >
+                      <span className="row" style={{ gap: 6 }}>
+                        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <span>
+                          Step {step.stepIndex + 1} · {String(step.action?.type || "action")}
+                        </span>
+                      </span>
+                      <span className="row" style={{ gap: 8 }}>
+                        <span
+                          className={`pill ${
+                            step.verifyStatus === "verified" || step.verifyStatus === "recovered"
+                              ? "ok"
+                              : step.verifyStatus === "failed"
+                                ? "danger"
+                                : ""
+                          }`}
+                        >
+                          {step.verifyStatus}
+                        </span>
+                      </span>
+                    </button>
+                    {open && (
+                      <div className="step-body">
+                        <span className="step-key">Observed</span>
+                        <span>{step.observeSummary}</span>
+                        <span className="step-key">Reasoning</span>
+                        <span>{step.thinkReason}</span>
+                        <span className="step-key">Action</span>
+                        <span className="mono">{JSON.stringify(step.action)}</span>
+                        <span className="step-key">Check</span>
+                        <span>{step.verifyDetail}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <div ref={endRef} />
+            </>
+          )}
         </div>
       </div>
 
       {isRecording && (
-        <div className="banner danger">
-          <span>
-            <strong>Watch & Learn active.</strong> Perform the workflow naturally on screen; press Esc or click Stop & Learn to compile semantic intent.
-          </span>
+        <div className="composer-area" style={{ paddingBottom: 0 }}>
+          <div className="inline-banner recording">
+            <div className="row-between">
+              <span className="row">
+                <span className="rec-dot" />
+                <span>Watching screen actions. Press Esc or click the eye icon again to finish and compile intent.</span>
+              </span>
+            </div>
+          </div>
         </div>
       )}
 
       {interruptBanner && (
-        <div className="banner warn" style={{ flexDirection: "column", alignItems: "stretch" }}>
-          <div className="row-between">
-            <span>
-              <strong>Paused & Ready for Coaching:</strong> {interruptBanner}
-            </span>
-            <button className="btn btn-ghost btn-sm" onClick={onDismissInterrupt}>
-              Dismiss
-            </button>
-          </div>
-          <div className="row">
-            <input
-              type="text"
-              style={{ flex: 1 }}
-              value={coachSit}
-              onChange={(e) => setCoachSit(e.target.value)}
-              placeholder="WHEN situation…"
-            />
-            <input
-              type="text"
-              style={{ flex: 1 }}
-              value={coachBeh}
-              onChange={(e) => setCoachBeh(e.target.value)}
-              placeholder="DO permanent behavior…"
-            />
-            <button
-              className="btn btn-primary btn-sm"
-              onClick={async () => {
-                if (!coachBeh.trim()) return;
-                await onCoachInterrupt(coachSit, coachBeh);
-                setCoachBeh("");
-                onDismissInterrupt();
-              }}
-            >
-              Save Rule
-            </button>
+        <div className="composer-area" style={{ paddingBottom: 0 }}>
+          <div className="inline-banner">
+            <div className="row-between">
+              <span>{interruptBanner}</span>
+              <button className="btn btn-ghost btn-sm" onClick={onDismissInterrupt}>
+                Dismiss
+              </button>
+            </div>
+            <div className="row">
+              <input
+                type="text"
+                className="input"
+                value={coachSit}
+                onChange={(e) => setCoachSit(e.target.value)}
+                placeholder="When this happens…"
+              />
+              <input
+                type="text"
+                className="input"
+                value={coachBeh}
+                onChange={(e) => setCoachBeh(e.target.value)}
+                placeholder="Always do this…"
+              />
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={async () => {
+                  if (!coachBeh.trim()) return;
+                  await onCoachInterrupt(coachSit, coachBeh);
+                  setCoachBeh("");
+                  onDismissInterrupt();
+                }}
+              >
+                Save rule
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      <div className="thread-scroll">
-        {detail.messages.length === 0 && liveSteps.length === 0 && (
-          <div className="empty-state">
-            <div style={{ fontSize: 16, fontWeight: 650, color: "var(--text)" }}>
-              Teach OmniTask this job
-            </div>
-            <div className="muted" style={{ maxWidth: 460 }}>
-              Describe the workflow in natural language below, use voice dictation, or click{" "}
-              <strong>Watch & Learn</strong> to demonstrate it once on screen.
-            </div>
-          </div>
-        )}
-
-        {detail.messages.map((msg) => (
-          <div key={msg.id} className={`msg-card ${msg.role}`}>
-            <div className="msg-meta">
-              <span>{msg.role === "user" ? "You" : "OmniTask"}</span>
-              <span className="badge">{msg.kind.replace("_", " ")}</span>
-              <span>{new Date(msg.createdAt).toLocaleTimeString()}</span>
-            </div>
-            <div>{msg.content}</div>
-          </div>
-        ))}
-
-        {liveSteps.map((step) => {
-          const open = expandedStep === step.id;
-          const statusClass =
-            step.verifyStatus === "verified" || step.verifyStatus === "recovered"
-              ? "ok"
-              : step.verifyStatus === "failed"
-                ? "danger"
-                : "accent";
-          return (
-            <div key={step.id} className="exec-card">
-              <button
-                className="exec-card-header"
-                onClick={() => setExpandedStep(open ? null : step.id)}
-              >
-                <span className="row">
-                  {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  <strong>Step {step.stepIndex + 1}</strong>
-                  <span className="muted">{String(step.action?.type || "step")}</span>
-                </span>
-                <span className="row">
-                  <span className={`badge ${statusClass}`}>{step.verifyStatus}</span>
-                  <span className="small dim mono">{step.durationMs}ms</span>
-                </span>
-              </button>
-              {open && (
-                <div className="exec-card-body">
-                  <span className="exec-label">Sees</span>
-                  <span>{step.observeSummary}</span>
-                  <span className="exec-label">Why</span>
-                  <span>{step.thinkReason}</span>
-                  <span className="exec-label">Action</span>
-                  <span className="mono small">{JSON.stringify(step.action)}</span>
-                  <span className="exec-label">Verification</span>
-                  <span>{step.verifyDetail}</span>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="composer">
-        <div className="composer-box">
+      <div className="composer-area">
+        <div className="composer-pill">
           <button
-            className={`btn btn-sm ${dictating ? "btn-danger" : ""}`}
-            title={audioStatus.message}
-            onClick={toggleVoice}
+            className={`icon-btn circle ${isRecording ? "recording" : ""}`}
+            title={isRecording ? "Stop recording and learn" : "Watch & Learn (demonstrate on screen)"}
+            aria-label={isRecording ? "Stop recording" : "Watch and learn"}
+            onClick={onToggleRecord}
           >
-            {dictating ? <MicOff size={14} /> : <Mic size={14} />}
+            {isRecording ? <EyeOff size={18} /> : <Eye size={18} />}
           </button>
+
           <textarea
-            placeholder="Teach a task, refine instructions, or add an exception rule… (Enter to send)"
+            rows={1}
+            placeholder="Describe a task or update this job…"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -287,18 +329,39 @@ export function JobWorkspace({
               }
             }}
           />
-          <button className="btn btn-primary btn-sm" onClick={submitDraft} disabled={!draft.trim()}>
-            <Send size={13} /> Send
+
+          <button
+            className={`icon-btn circle ${dictating ? "recording" : ""}`}
+            title={dictating ? "Stop dictation" : audioStatus.message}
+            aria-label={dictating ? "Stop dictation" : "Voice dictation"}
+            onClick={toggleVoice}
+          >
+            {dictating ? <MicOff size={18} /> : <Mic size={18} />}
           </button>
+
+          {isRunning && !draft.trim() ? (
+            <button
+              className="icon-btn stop-circle"
+              title="Stop (Esc)"
+              aria-label="Stop"
+              onClick={onToggleRun}
+            >
+              <Square size={12} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              className="icon-btn send"
+              title="Send"
+              aria-label="Send"
+              disabled={!draft.trim()}
+              onClick={submitDraft}
+            >
+              <ArrowUp size={17} />
+            </button>
+          )}
         </div>
-        <div className="composer-hint">
-          <span>
-            Voice:{" "}
-            {audioStatus.mode === "local-whisper"
-              ? "Local loopback speech server"
-              : "Built-in microphone dictation fallback"}
-          </span>
-          <span>Emergency Stop: Esc</span>
+        <div className="composer-footnote">
+          Press Esc anytime to stop active runs or recordings.
         </div>
       </div>
     </div>

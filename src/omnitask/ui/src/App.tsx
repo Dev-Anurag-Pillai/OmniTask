@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import { PanelLeftOpen } from "lucide-react";
 import { call, subscribe } from "./api";
 import type {
   AutonomyMode,
@@ -23,6 +23,7 @@ import { ScheduleView } from "./components/ScheduleView";
 import { LogsView } from "./components/LogsView";
 import { SettingsView } from "./components/SettingsView";
 import { OmniBar } from "./components/OmniBar";
+import { OnboardingModal } from "./components/OnboardingModal";
 
 export function App() {
   if (window.location.hash === "#/omnibar") {
@@ -32,7 +33,6 @@ export function App() {
 }
 
 function StudioApp() {
-
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
@@ -51,7 +51,9 @@ function StudioApp() {
   const [isRunning, setIsRunning] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [interruptBanner, setInterruptBanner] = useState<string | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -66,6 +68,9 @@ function StudioApp() {
     setIsRecording(data.recording);
     setTheme(data.settings.theme || "dark");
     document.documentElement.setAttribute("data-theme", data.settings.theme || "dark");
+    if (!data.settings.hasCompletedOnboarding) {
+      setShowGuide(true);
+    }
     if (!selectedJobId && data.jobs[0]) setSelectedJobId(data.jobs[0].id);
   }, [selectedJobId]);
 
@@ -91,7 +96,6 @@ function StudioApp() {
       const ev = evt as {
         type: string;
         step?: RunStepRecord;
-        run?: RunRecord;
         reason?: string;
       };
       if (ev.type === "run_started") {
@@ -117,7 +121,7 @@ function StudioApp() {
     });
     const unsubInt = subscribe("omnitask:interrupt", (st) => {
       setIsRunning(false);
-      setInterruptBanner((st as { reason?: string }).reason || "Emergency stop triggered.");
+      setInterruptBanner((st as { reason?: string }).reason || "Stopped.");
     });
     return () => {
       unsubEvent();
@@ -144,60 +148,60 @@ function StudioApp() {
     if (selectedJobId === jobId) await loadJobDetail(jobId);
   }
 
+  async function finishGuide(options?: { openSettings?: boolean; createJob?: boolean }) {
+    setShowGuide(false);
+    await call("omnitask:settings:save", { key: "hasCompletedOnboarding", value: true });
+    if (options?.openSettings) {
+      setActiveTab("settings");
+    } else if (options?.createJob && jobs.length === 0) {
+      await createNewJob();
+    }
+  }
+
   if (!boot) {
-    return (
-      <div className="empty-state">
-        <div className="brand-mark" style={{ width: 42, height: 42 }}>OT</div>
-        <div>{errorMsg || "Loading OmniTask Studio…"}</div>
-      </div>
-    );
+    return <div className="loading-screen">{errorMsg || "Loading OmniTask…"}</div>;
   }
 
   const openIncidentCount = incidents.filter((i) => i.status === "open").length;
 
   return (
     <div className="app-shell">
-      <Sidebar
-        jobs={jobs}
-        schedules={schedules}
-        selectedJobId={selectedJobId}
-        activeTab={activeTab}
-        schedulerStatus={schedulerStatus}
-        openIncidentCount={openIncidentCount}
-        onSelectTab={setActiveTab}
-        onSelectJob={(id) => {
-          setSelectedJobId(id);
-          setLiveSteps([]);
-        }}
-        onNewJob={createNewJob}
-        onImportJob={async () => {
-          const imported = await call<JobRecord | null>("omnitask:jobs:import-json");
-          if (imported) {
+      {sidebarOpen && (
+        <Sidebar
+          jobs={jobs}
+          selectedJobId={selectedJobId}
+          activeTab={activeTab}
+          openIncidentCount={openIncidentCount}
+          onSelectTab={setActiveTab}
+          onSelectJob={(id) => {
+            setSelectedJobId(id);
+            setLiveSteps([]);
+          }}
+          onNewJob={createNewJob}
+          onImportJob={async () => {
+            const imported = await call<JobRecord | null>("omnitask:jobs:import-json");
+            if (imported) {
+              await refreshAll();
+              setSelectedJobId(imported.id);
+            }
+          }}
+          onTogglePin={(job) => handleSaveJobPatch(job.id, { pinned: !job.pinned })}
+          onDuplicateJob={async (id) => {
+            const copy = await call<JobRecord>("omnitask:jobs:duplicate", { jobId: id });
             await refreshAll();
-            setSelectedJobId(imported.id);
-          }
-        }}
-        onTogglePin={(job) => handleSaveJobPatch(job.id, { pinned: !job.pinned })}
-        onDuplicateJob={async (id) => {
-          const copy = await call<JobRecord>("omnitask:jobs:duplicate", { jobId: id });
-          await refreshAll();
-          setSelectedJobId(copy.id);
-        }}
-        onExportJob={async (id) => {
-          await call("omnitask:jobs:export-json", { jobId: id });
-        }}
-        onDeleteJob={async (id) => {
-          await call("omnitask:jobs:delete", { jobId: id });
-          if (selectedJobId === id) setSelectedJobId(null);
-          await refreshAll();
-        }}
-        onTogglePauseAll={async () => {
-          const st = await call<SchedulerStatus>("omnitask:scheduler:pause-all", {
-            paused: !schedulerStatus.paused,
-          });
-          setSchedulerStatus(st);
-        }}
-      />
+            setSelectedJobId(copy.id);
+          }}
+          onExportJob={async (id) => {
+            await call("omnitask:jobs:export-json", { jobId: id });
+          }}
+          onDeleteJob={async (id) => {
+            await call("omnitask:jobs:delete", { jobId: id });
+            if (selectedJobId === id) setSelectedJobId(null);
+            await refreshAll();
+          }}
+          onCollapse={() => setSidebarOpen(false)}
+        />
+      )}
 
       {activeTab === "jobs" &&
         (jobDetail ? (
@@ -207,8 +211,10 @@ function StudioApp() {
             isRunning={isRunning}
             isRecording={isRecording}
             interruptBanner={interruptBanner}
+            sidebarOpen={sidebarOpen}
             inspectorOpen={inspectorOpen}
             audioStatus={boot.audioStatus}
+            onOpenSidebar={() => setSidebarOpen(true)}
             onToggleInspector={() => setInspectorOpen((o) => !o)}
             onRename={(name) => handleSaveJobPatch(jobDetail.job.id, { name, autoNamed: false })}
             onChangeMode={(autonomyMode: AutonomyMode) =>
@@ -219,14 +225,16 @@ function StudioApp() {
               await refreshAll();
               await loadJobDetail(jobDetail.job.id);
             }}
-            onRun={async (modeOverride) => {
+            onToggleRun={async () => {
+              if (isRunning) {
+                await call("omnitask:runtime:stop");
+                setIsRunning(false);
+                return;
+              }
               setLiveSteps([]);
               setIsRunning(true);
               try {
-                await call("omnitask:runtime:run", {
-                  jobId: jobDetail.job.id,
-                  autonomyModeOverride: modeOverride,
-                });
+                await call("omnitask:runtime:run", { jobId: jobDetail.job.id });
               } catch (err) {
                 setInterruptBanner((err as Error).message);
               } finally {
@@ -234,9 +242,6 @@ function StudioApp() {
                 await refreshAll();
                 await loadJobDetail(jobDetail.job.id);
               }
-            }}
-            onStop={async () => {
-              await call("omnitask:runtime:stop");
             }}
             onToggleRecord={async () => {
               if (isRecording) {
@@ -258,16 +263,25 @@ function StudioApp() {
             onDismissInterrupt={() => setInterruptBanner(null)}
           />
         ) : (
-          <div className="empty-state">
-            <div style={{ fontSize: 18, fontWeight: 700, color: "var(--text)" }}>
-              Welcome to OmniTask
+          <div className="workspace">
+            {!sidebarOpen && (
+              <header className="topbar">
+                <button className="icon-btn" title="Show sidebar" onClick={() => setSidebarOpen(true)}>
+                  <PanelLeftOpen size={17} />
+                </button>
+              </header>
+            )}
+            <div className="thread-scroll">
+              <div className="empty-hero">
+                <h1>What should OmniTask learn?</h1>
+                <p>
+                  Create a job to teach any desktop workflow by conversation, voice, or screen demonstration.
+                </p>
+                <button className="btn btn-primary" onClick={createNewJob}>
+                  New job
+                </button>
+              </div>
             </div>
-            <div className="muted" style={{ maxWidth: 460 }}>
-              Train your autonomous AI workforce to handle any desktop, browser, or multi-app workflow through natural conversation or live demonstration.
-            </div>
-            <button className="btn btn-primary" onClick={createNewJob}>
-              <Plus size={14} /> Create First Trained Job
-            </button>
           </div>
         ))}
 
@@ -276,6 +290,8 @@ function StudioApp() {
           jobs={jobs}
           schedules={schedules}
           status={schedulerStatus}
+          sidebarOpen={sidebarOpen}
+          onOpenSidebar={() => setSidebarOpen(true)}
           onTogglePauseAll={async () => {
             const st = await call<SchedulerStatus>("omnitask:scheduler:pause-all", {
               paused: !schedulerStatus.paused,
@@ -305,6 +321,8 @@ function StudioApp() {
           jobs={jobs}
           runs={runs}
           incidents={incidents}
+          sidebarOpen={sidebarOpen}
+          onOpenSidebar={() => setSidebarOpen(true)}
           onCoachIncident={async (incidentId, situation, behavior) => {
             await call("omnitask:coach:incident", { incidentId, situation, behavior });
             await refreshAll();
@@ -332,6 +350,8 @@ function StudioApp() {
           theme={theme}
           startAtLogin={boot.settings.startAtLogin}
           hotkey={boot.settings.hotkey}
+          sidebarOpen={sidebarOpen}
+          onOpenSidebar={() => setSidebarOpen(true)}
           onSaveLlmConfig={(cfg: LLMConfigView) =>
             setBoot((prev) => (prev ? { ...prev, llmConfig: cfg } : prev))
           }
@@ -344,13 +364,15 @@ function StudioApp() {
             await call("omnitask:settings:save", { key, value });
             await refreshAll();
           }}
+          onShowGuide={() => setShowGuide(true)}
         />
       )}
 
-      {activeTab === "jobs" && jobDetail && inspectorOpen ? (
+      {activeTab === "jobs" && jobDetail && inspectorOpen && (
         <Inspector
           detail={jobDetail}
           allJobs={jobs}
+          onClose={() => setInspectorOpen(false)}
           onSavePlaybook={(patch) => handleSaveJobPatch(jobDetail.job.id, patch)}
           onAddRule={async (situation, behavior) => {
             await call("omnitask:rules:add", {
@@ -391,8 +413,13 @@ function StudioApp() {
             await loadJobDetail(jobDetail.job.id);
           }}
         />
-      ) : (
-        <div />
+      )}
+
+      {showGuide && (
+        <OnboardingModal
+          protocols={boot.protocols}
+          onFinish={finishGuide}
+        />
       )}
     </div>
   );

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Moon, RefreshCw, Sun } from "lucide-react";
+import { BookOpen, Moon, PanelLeftOpen, Sun } from "lucide-react";
 import type { AudioStatus, LLMConfigView, ProtocolDescriptor } from "../types";
 import { call } from "../api";
 
@@ -11,9 +11,12 @@ interface SettingsViewProps {
   theme: "dark" | "light";
   startAtLogin: boolean;
   hotkey: string;
+  sidebarOpen: boolean;
+  onOpenSidebar: () => void;
   onSaveLlmConfig: (cfg: LLMConfigView) => void;
   onChangeTheme: (theme: "dark" | "light") => Promise<void>;
   onSaveSetting: (key: string, value: unknown) => Promise<void>;
+  onShowGuide: () => void;
 }
 
 export function SettingsView({
@@ -24,16 +27,19 @@ export function SettingsView({
   theme,
   startAtLogin,
   hotkey,
+  sidebarOpen,
+  onOpenSidebar,
   onSaveLlmConfig,
   onChangeTheme,
   onSaveSetting,
+  onShowGuide,
 }: SettingsViewProps) {
   const [protocol, setProtocol] = useState(llmConfig.protocol || "ollama");
   const [baseUrl, setBaseUrl] = useState(llmConfig.baseUrl || "http://127.0.0.1:11434");
   const [model, setModel] = useState(llmConfig.model || "");
   const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState<string[]>([]);
-  const [statusMsg, setStatusMsg] = useState<string>("");
+  const [statusMsg, setStatusMsg] = useState("");
   const [hotkeyDraft, setHotkeyDraft] = useState(hotkey);
 
   const selectedProto = protocols.find((p) => p.id === protocol) || protocols[0];
@@ -46,7 +52,7 @@ export function SettingsView({
   }
 
   async function testAndList() {
-    setStatusMsg("Testing endpoint…");
+    setStatusMsg("Checking connection…");
     try {
       const res = await call<{ ok: boolean; message: string; models: string[] }>(
         "omnitask:llm:test",
@@ -69,141 +75,148 @@ export function SettingsView({
     });
     setApiKey("");
     onSaveLlmConfig(saved);
-    setStatusMsg("Model configuration saved (credentials encrypted at rest).");
+    setStatusMsg("Saved.");
   }
 
   return (
     <div className="workspace">
+      {!sidebarOpen && (
+        <header className="topbar">
+          <div className="topbar-left">
+            <button className="icon-btn" title="Show sidebar" onClick={onOpenSidebar}>
+              <PanelLeftOpen size={17} />
+            </button>
+          </div>
+        </header>
+      )}
       <div className="page-scroll">
-        <div className="page-header">
-          <div>
-            <h1 className="page-title">Settings</h1>
-            <p className="page-sub">
-              Configure local offline inference, cloud protocol gateways, voice dictation, and safety defaults.
-            </p>
-          </div>
-          <span className="badge mono">v{version}</span>
-        </div>
-
-        <div className="card">
-          <div className="card-title">Model Endpoint & Protocol</div>
-          <div className="grid-2">
-            <div className="field">
-              <label>Protocol</label>
-              <select value={protocol} onChange={(e) => switchProtocol(e.target.value)}>
-                {protocols.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
+        <div className="page-inner">
+          <div className="page-header">
+            <div>
+              <h1 className="page-title">Settings</h1>
+              <p className="page-sub">Model connection, appearance, voice, and startup preferences.</p>
             </div>
-            <div className="field">
-              <label>Model Identifier</label>
-              <input
-                type="text"
-                list="omnitask-models"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="Enter or discover a vision-capable model ID"
-              />
-              <datalist id="omnitask-models">
-                {models.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </div>
-          </div>
-
-          <div className="field">
-            <label>Endpoint Base URL</label>
-            <input
-              type="url"
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder={selectedProto?.defaultBaseUrl || "https://api.your-endpoint.example/v1"}
-            />
-            <span className="small dim">{selectedProto?.endpointHint}</span>
-          </div>
-
-          {selectedProto?.category !== "local" && (
-            <div className="field">
-              <label>
-                API Key {llmConfig.hasApiKey && llmConfig.protocol === protocol ? "(saved encrypted)" : ""}
-              </label>
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Enter API key (stored encrypted in OS keychain)"
-              />
-            </div>
-          )}
-
-          <div className="row">
-            <button className="btn" onClick={testAndList}>
-              <RefreshCw size={13} /> Test & Discover Models
-            </button>
-            <button className="btn btn-primary" onClick={saveProvider}>
-              <CheckCircle2 size={13} /> Save Endpoint
-            </button>
-            {statusMsg && <span className="small muted">{statusMsg}</span>}
-          </div>
-        </div>
-
-        <div className="grid-2">
-          <div className="card">
-            <div className="card-title">Voice & Dictation</div>
-            <div className="small">
-              Active mode:{" "}
-              <span className="badge accent">
-                {audioStatus.mode === "local-whisper"
-                  ? "Local Loopback Speech Server"
-                  : "Built-in Microphone Dictation"}
-              </span>
-            </div>
-            <div className="small muted">{audioStatus.message}</div>
-          </div>
-
-          <div className="card">
-            <div className="card-title">Appearance & Desktop Presence</div>
             <div className="row">
-              <button
-                className={`btn btn-sm ${theme === "dark" ? "btn-primary" : ""}`}
-                onClick={() => onChangeTheme("dark")}
-              >
-                <Moon size={13} /> Dark
+              <button className="btn btn-sm" onClick={onShowGuide}>
+                <BookOpen size={14} /> Setup guide
               </button>
-              <button
-                className={`btn btn-sm ${theme === "light" ? "btn-primary" : ""}`}
-                onClick={() => onChangeTheme("light")}
-              >
-                <Sun size={13} /> Light
-              </button>
+              <span className="pill mono">v{version}</span>
             </div>
-            <label className="switch-row small muted">
-              <span>Launch OmniTask quietly in system tray at login</span>
-              <input
-                type="checkbox"
-                checked={startAtLogin}
-                onChange={(e) => onSaveSetting("startAtLogin", e.target.checked)}
-              />
-            </label>
-            <div className="field">
-              <label>Compact OmniBar Shortcut</label>
-              <div className="row">
+          </div>
+
+          <div className="section">
+            <div className="section-title">Model endpoint</div>
+            <div className="grid-2">
+              <div className="field">
+                <label>Protocol</label>
+                <select className="input" value={protocol} onChange={(e) => switchProtocol(e.target.value)}>
+                  {protocols.map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Model ID</label>
                 <input
+                  className="input"
                   type="text"
-                  style={{ flex: 1 }}
-                  value={hotkeyDraft}
-                  onChange={(e) => setHotkeyDraft(e.target.value)}
+                  list="omnitask-models"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="Vision-capable model ID"
                 />
+                <datalist id="omnitask-models">
+                  {models.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>Base URL</label>
+              <input
+                className="input"
+                type="url"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder={selectedProto?.defaultBaseUrl || "https://api.your-endpoint.example/v1"}
+              />
+              <span className="small dim">{selectedProto?.endpointHint}</span>
+            </div>
+
+            {selectedProto?.category !== "local" && (
+              <div className="field">
+                <label>
+                  API key {llmConfig.hasApiKey && llmConfig.protocol === protocol ? "(saved encrypted)" : ""}
+                </label>
+                <input
+                  className="input"
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="Stored encrypted in OS keychain"
+                />
+              </div>
+            )}
+
+            <div className="row">
+              <button className="btn btn-sm" onClick={testAndList}>Test connection</button>
+              <button className="btn btn-primary btn-sm" onClick={saveProvider}>Save</button>
+              {statusMsg && <span className="small dim">{statusMsg}</span>}
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="section">
+              <div className="section-title">Appearance</div>
+              <div className="row">
                 <button
-                  className="btn btn-sm"
-                  onClick={() => onSaveSetting("hotkey", hotkeyDraft)}
+                  className={`btn btn-sm ${theme === "dark" ? "btn-primary" : ""}`}
+                  onClick={() => onChangeTheme("dark")}
                 >
-                  Save
+                  <Moon size={13} /> Dark
                 </button>
+                <button
+                  className={`btn btn-sm ${theme === "light" ? "btn-primary" : ""}`}
+                  onClick={() => onChangeTheme("light")}
+                >
+                  <Sun size={13} /> Light
+                </button>
+              </div>
+              <label className="switch-row muted">
+                <span>Launch in tray at login</span>
+                <input
+                  type="checkbox"
+                  checked={startAtLogin}
+                  onChange={(e) => onSaveSetting("startAtLogin", e.target.checked)}
+                />
+              </label>
+            </div>
+
+            <div className="section">
+              <div className="section-title">Voice & shortcut</div>
+              <div className="small muted">
+                {audioStatus.mode === "local-whisper"
+                  ? "Local loopback speech server active."
+                  : "Using built-in microphone dictation."}
+              </div>
+              <div className="field">
+                <label>OmniBar shortcut</label>
+                <div className="row">
+                  <input
+                    className="input"
+                    type="text"
+                    value={hotkeyDraft}
+                    onChange={(e) => setHotkeyDraft(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => onSaveSetting("hotkey", hotkeyDraft)}
+                  >
+                    Save
+                  </button>
+                </div>
               </div>
             </div>
           </div>

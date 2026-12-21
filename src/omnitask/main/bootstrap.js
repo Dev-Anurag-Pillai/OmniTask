@@ -271,11 +271,9 @@ function initApp() {
         require("node:fs").writeFileSync(reportFile, JSON.stringify(payload, null, 2));
       }
     };
-    studioWin.webContents.on("console-message", function (event, legacyLevel, legacyMessage) {
-      // Electron 35+ passes an event object; support both signatures defensively.
-      const isError = event?.level === "error" || (typeof legacyLevel === "number" && legacyLevel >= 3);
-      if (isError) {
-        consoleErrors.push(String(event?.message || legacyMessage || "Console error"));
+    studioWin.webContents.on("console-message", (event) => {
+      if (event?.level === "error") {
+        consoleErrors.push(String(event?.message || "Console error"));
       }
     });
     studioWin.webContents.once("render-process-gone", (_e, details) => {
@@ -291,15 +289,19 @@ function initApp() {
           dom = await studioWin.webContents.executeJavaScript(`(() => {
             const sidebar = document.querySelector('.sidebar');
             const bodyText = document.body.innerText || '';
-            const hasNewJobBtn = bodyText.includes('New Trained Job');
-            const tabs = ['Jobs Studio', 'Workday Schedule', 'Run Logs & Incidents', 'Settings'];
+            const hasGuide = bodyText.includes('Welcome to OmniTask');
+            const hasNewJobBtn = bodyText.includes('New job');
+            const tabs = ['Schedule', 'History', 'Settings'];
             const missingTabs = tabs.filter(t => !bodyText.includes(t));
+            const runButtons = [...document.querySelectorAll('button')].filter(b => /^Run$|^Stop$/.test((b.textContent || '').trim())).length;
             const rootHtmlLength = document.getElementById('root')?.innerHTML?.length || 0;
             return {
               ready: !!sidebar && hasNewJobBtn && missingTabs.length === 0,
               hasSidebar: !!sidebar,
+              hasGuide,
               hasNewJobBtn,
               missingTabs,
+              runButtons,
               rootHtmlLength,
             };
           })()`);

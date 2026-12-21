@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import type {
   JobDetailPayload,
   JobRecord,
@@ -12,6 +12,7 @@ type InspectorTab = "playbook" | "memory" | "rules" | "schedule";
 interface InspectorProps {
   detail: JobDetailPayload;
   allJobs: JobRecord[];
+  onClose: () => void;
   onSavePlaybook: (patch: Partial<JobRecord>) => Promise<void>;
   onAddRule: (situation: string, behavior: string) => Promise<void>;
   onToggleRule: (ruleId: string, active: boolean) => Promise<void>;
@@ -30,6 +31,7 @@ interface InspectorProps {
 export function Inspector({
   detail,
   allJobs,
+  onClose,
   onSavePlaybook,
   onAddRule,
   onToggleRule,
@@ -46,7 +48,9 @@ export function Inspector({
   const [schType, setSchType] = useState<ScheduleType>("cron");
   const [schPriority, setSchPriority] = useState<PriorityLevel>("normal");
   const [schValue, setSchValue] = useState("0 9 * * 1-5");
-  const [schAfterJobId, setSchAfterJobId] = useState(allJobs.find((j) => j.id !== detail.job.id)?.id || "");
+  const [schAfterJobId, setSchAfterJobId] = useState(
+    allJobs.find((j) => j.id !== detail.job.id)?.id || "",
+  );
 
   useEffect(() => {
     setGoal(detail.job.playbook.goal);
@@ -58,8 +62,9 @@ export function Inspector({
   async function submitSchedule() {
     let config: Record<string, unknown> = {};
     if (schType === "cron") config = { expression: schValue.trim() || "0 9 * * 1-5" };
-    else if (schType === "interval") config = { intervalMs: Math.max(10_000, Number(schValue) * 60_000 || 300_000) };
-    else if (schType === "once") config = { runAt: schValue };
+    else if (schType === "interval") {
+      config = { intervalMs: Math.max(10_000, Number(schValue) * 60_000 || 300_000) };
+    } else if (schType === "once") config = { runAt: schValue };
     else if (schType === "folder") config = { directory: schValue.trim() };
     else if (schType === "window") config = { titlePattern: schValue.trim() };
     else if (schType === "chain") config = { afterJobId: schAfterJobId, onStatus: "completed" };
@@ -76,6 +81,13 @@ export function Inspector({
 
   return (
     <aside className="inspector">
+      <div className="inspector-header">
+        <span style={{ fontSize: 13.5, fontWeight: 600 }}>Job details</span>
+        <button className="icon-btn icon-btn-sm" aria-label="Close details" onClick={onClose}>
+          <X size={15} />
+        </button>
+      </div>
+
       <div className="inspector-tabs">
         {(
           [
@@ -98,69 +110,60 @@ export function Inspector({
       <div className="inspector-body">
         {tab === "playbook" && (
           <>
-            <div className="card">
-              <div className="card-title">Living Skill Goal</div>
+            <div className="field">
+              <label>Goal</label>
               <textarea
+                className="input"
                 rows={3}
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
-                placeholder="Describe the end goal of this job…"
+                placeholder="Describe the end goal…"
               />
-              <div className="field">
-                <label>Error Policy</label>
-                <textarea
-                  rows={2}
-                  value={errorPolicy}
-                  onChange={(e) => setErrorPolicy(e.target.value)}
-                />
-              </div>
-              <label className="switch-row small muted">
-                <span>Allow fast-path OS utilities (clipboard/fs/exec)</span>
-                <input
-                  type="checkbox"
-                  checked={detail.job.allowOsUtilities}
-                  onChange={(e) => onSavePlaybook({ allowOsUtilities: e.target.checked })}
-                />
-              </label>
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() =>
-                  onSavePlaybook({
-                    playbook: { ...detail.job.playbook, goal, errorPolicy },
-                  })
-                }
-              >
-                Save Playbook
-              </button>
             </div>
 
-            <div className="card">
-              <div className="card-title">
-                <span>Semantic Stages</span>
-                <span className="badge">{detail.job.playbook.stages.length}</span>
-              </div>
+            <div className="field">
+              <label>When blocked</label>
+              <textarea
+                className="input"
+                rows={2}
+                value={errorPolicy}
+                onChange={(e) => setErrorPolicy(e.target.value)}
+              />
+            </div>
+
+            <label className="switch-row small muted">
+              <span>Allow OS utilities (clipboard / files)</span>
+              <input
+                type="checkbox"
+                checked={detail.job.allowOsUtilities}
+                onChange={(e) => onSavePlaybook({ allowOsUtilities: e.target.checked })}
+              />
+            </label>
+
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() =>
+                onSavePlaybook({
+                  playbook: { ...detail.job.playbook, goal, errorPolicy },
+                })
+              }
+            >
+              Save playbook
+            </button>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
+              <span className="small muted" style={{ fontWeight: 600 }}>
+                Stages ({detail.job.playbook.stages.length})
+              </span>
               {detail.job.playbook.stages.length === 0 ? (
-                <div className="small dim">Teach via chat or Watch & Learn to populate stages.</div>
+                <div className="small dim">No stages yet. Teach via chat or Watch & Learn.</div>
               ) : (
                 detail.job.playbook.stages.map((s, i) => (
-                  <div
-                    key={s.id}
-                    style={{
-                      padding: 9,
-                      borderRadius: 8,
-                      border: "1px solid var(--border)",
-                      background: "var(--bg-panel)",
-                    }}
-                  >
-                    <div style={{ fontWeight: 600, fontSize: 12 }}>
+                  <div key={s.id} className="list-item">
+                    <div style={{ fontWeight: 550, fontSize: 12.5 }}>
                       {i + 1}. {s.title}
                     </div>
-                    <div className="small muted" style={{ marginTop: 3 }}>
-                      <strong>Intent:</strong> {s.intent}
-                    </div>
-                    <div className="small dim" style={{ marginTop: 2 }}>
-                      <strong>Verify:</strong> {s.verifyCondition}
-                    </div>
+                    <div className="small dim">{s.intent}</div>
                   </div>
                 ))
               )}
@@ -169,33 +172,17 @@ export function Inspector({
         )}
 
         {tab === "memory" && (
-          <div className="card">
-            <div className="card-title">
-              <span>Working Memory Scratchpad</span>
-              <span className="badge">{memoryEntries.length}</span>
-            </div>
-            {detail.workingMemory?.runId && (
-              <div className="small dim mono">run: {detail.workingMemory.runId.slice(0, 18)}…</div>
-            )}
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <span className="small muted" style={{ fontWeight: 600 }}>
+              Working memory ({memoryEntries.length})
+            </span>
             {memoryEntries.length === 0 ? (
-              <div className="small dim">
-                Key-value state stored by OmniTask during runs appears here live.
-              </div>
+              <div className="small dim">Dynamic key-value state appears here during runs.</div>
             ) : (
               memoryEntries.map(([k, v]) => (
-                <div
-                  key={k}
-                  style={{
-                    padding: 8,
-                    borderRadius: 8,
-                    border: "1px solid var(--border)",
-                    background: "var(--bg-panel)",
-                  }}
-                >
-                  <div className="mono small" style={{ color: "var(--accent-hover)" }}>
-                    {k}
-                  </div>
-                  <pre className="mono small" style={{ margin: "3px 0 0", whiteSpace: "pre-wrap" }}>
+                <div key={k} className="list-item">
+                  <div className="mono small" style={{ fontWeight: 600 }}>{k}</div>
+                  <pre className="mono small dim" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
                     {JSON.stringify(v, null, 2)}
                   </pre>
                 </div>
@@ -206,78 +193,55 @@ export function Inspector({
 
         {tab === "rules" && (
           <>
-            <div className="card">
-              <div className="card-title">Add Permanent Rule</div>
-              <div className="field">
-                <label>WHEN (situation)</label>
-                <input
-                  type="text"
-                  value={newSituation}
-                  onChange={(e) => setNewSituation(e.target.value)}
-                  placeholder="A timeout modal appears…"
-                />
-              </div>
-              <div className="field">
-                <label>DO (behavior)</label>
-                <input
-                  type="text"
-                  value={newBehavior}
-                  onChange={(e) => setNewBehavior(e.target.value)}
-                  placeholder="Click Retry and wait 2 seconds…"
-                />
-              </div>
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={async () => {
-                  if (!newSituation.trim() || !newBehavior.trim()) return;
-                  await onAddRule(newSituation, newBehavior);
-                  setNewSituation("");
-                  setNewBehavior("");
-                }}
-              >
-                <Plus size={13} /> Save Rule
-              </button>
+            <div className="field">
+              <label>When</label>
+              <input
+                type="text"
+                className="input"
+                value={newSituation}
+                onChange={(e) => setNewSituation(e.target.value)}
+                placeholder="A popup or timeout appears…"
+              />
             </div>
+            <div className="field">
+              <label>Do</label>
+              <input
+                type="text"
+                className="input"
+                value={newBehavior}
+                onChange={(e) => setNewBehavior(e.target.value)}
+                placeholder="Dismiss it and retry…"
+              />
+            </div>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={async () => {
+                if (!newSituation.trim() || !newBehavior.trim()) return;
+                await onAddRule(newSituation, newBehavior);
+                setNewSituation("");
+                setNewBehavior("");
+              }}
+            >
+              <Plus size={13} /> Add rule
+            </button>
 
-            <div className="card">
-              <div className="card-title">
-                <span>Learned Rules</span>
-                <span className="badge">{detail.rules.length}</span>
-              </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
               {detail.rules.length === 0 ? (
-                <div className="small dim">
-                  No rules learned yet. Use live interrupt or incident coaching to add permanent behavior.
-                </div>
+                <div className="small dim">No permanent rules saved yet.</div>
               ) : (
                 detail.rules.map((r) => (
-                  <div
-                    key={r.id}
-                    style={{
-                      padding: 9,
-                      borderRadius: 8,
-                      border: "1px solid var(--border)",
-                      background: "var(--bg-panel)",
-                      opacity: r.active ? 1 : 0.55,
-                    }}
-                  >
-                    <div className="small">
-                      <strong>WHEN</strong> {r.situation}
-                    </div>
-                    <div className="small" style={{ marginTop: 3 }}>
-                      <strong>DO</strong> {r.behavior}
-                    </div>
-                    <div className="row-between" style={{ marginTop: 6 }}>
-                      <span className="badge">{r.source}</span>
-                      <div className="row" style={{ gap: 4 }}>
-                        <input
-                          type="checkbox"
-                          checked={r.active}
-                          onChange={(e) => onToggleRule(r.id, e.target.checked)}
-                        />
-                        <button className="icon-btn" onClick={() => onDeleteRule(r.id)}>
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
+                  <div key={r.id} className="list-item" style={{ opacity: r.active ? 1 : 0.5 }}>
+                    <div className="small"><strong>When</strong> {r.situation}</div>
+                    <div className="small muted"><strong>Do</strong> {r.behavior}</div>
+                    <div className="row-between" style={{ marginTop: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={r.active}
+                        onChange={(e) => onToggleRule(r.id, e.target.checked)}
+                      />
+                      <button className="icon-btn icon-btn-sm" onClick={() => onDeleteRule(r.id)}>
+                        <Trash2 size={13} />
+                      </button>
                     </div>
                   </div>
                 ))
@@ -288,110 +252,83 @@ export function Inspector({
 
         {tab === "schedule" && (
           <>
-            <div className="card">
-              <div className="card-title">Add Autonomous Trigger</div>
-              <div className="field">
-                <label>Trigger Type</label>
-                <select value={schType} onChange={(e) => setSchType(e.target.value as ScheduleType)}>
-                  <option value="cron">Cron Schedule</option>
-                  <option value="interval">Interval (minutes)</option>
-                  <option value="once">Run Once (Date/Time)</option>
-                  <option value="chain">Chained After Job</option>
-                  <option value="folder">Folder Watcher</option>
-                  <option value="window">Window / Alert Watcher</option>
-                  <option value="webhook">Local Webhook Trigger</option>
-                </select>
-              </div>
-              {schType === "chain" ? (
-                <div className="field">
-                  <label>Run After Job</label>
-                  <select value={schAfterJobId} onChange={(e) => setSchAfterJobId(e.target.value)}>
-                    {allJobs
-                      .filter((j) => j.id !== detail.job.id)
-                      .map((j) => (
-                        <option key={j.id} value={j.id}>
-                          {j.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="field">
-                  <label>
-                    {schType === "cron"
-                      ? "Cron Expression (5-field)"
-                      : schType === "interval"
-                        ? "Repeat Every (minutes)"
-                        : schType === "once"
-                          ? "Date & Time"
-                          : schType === "folder"
-                            ? "Directory Path"
-                            : schType === "window"
-                              ? "Window Title Regex"
-                              : "Trigger Label"}
-                  </label>
-                  <input
-                    type={schType === "once" ? "datetime-local" : "text"}
-                    value={schValue}
-                    onChange={(e) => setSchValue(e.target.value)}
-                  />
-                </div>
-              )}
-              <div className="field">
-                <label>Priority</label>
-                <select
-                  value={schPriority}
-                  onChange={(e) => setSchPriority(e.target.value as PriorityLevel)}
-                >
-                  <option value="critical">Critical</option>
-                  <option value="normal">Normal</option>
-                  <option value="background">Background</option>
-                </select>
-              </div>
-              <button className="btn btn-primary btn-sm" onClick={submitSchedule}>
-                <Plus size={13} /> Save Trigger
-              </button>
+            <div className="field">
+              <label>Trigger</label>
+              <select
+                className="input"
+                value={schType}
+                onChange={(e) => setSchType(e.target.value as ScheduleType)}
+              >
+                <option value="cron">Cron schedule</option>
+                <option value="interval">Interval (minutes)</option>
+                <option value="once">Run once</option>
+                <option value="chain">After another job</option>
+                <option value="folder">Folder change</option>
+                <option value="window">Window title match</option>
+                <option value="webhook">Local webhook</option>
+              </select>
             </div>
+            {schType === "chain" ? (
+              <div className="field">
+                <label>Run after</label>
+                <select
+                  className="input"
+                  value={schAfterJobId}
+                  onChange={(e) => setSchAfterJobId(e.target.value)}
+                >
+                  {allJobs
+                    .filter((j) => j.id !== detail.job.id)
+                    .map((j) => (
+                      <option key={j.id} value={j.id}>{j.name}</option>
+                    ))}
+                </select>
+              </div>
+            ) : (
+              <div className="field">
+                <label>Value</label>
+                <input
+                  className="input"
+                  type={schType === "once" ? "datetime-local" : "text"}
+                  value={schValue}
+                  onChange={(e) => setSchValue(e.target.value)}
+                />
+              </div>
+            )}
+            <div className="field">
+              <label>Priority</label>
+              <select
+                className="input"
+                value={schPriority}
+                onChange={(e) => setSchPriority(e.target.value as PriorityLevel)}
+              >
+                <option value="critical">Critical</option>
+                <option value="normal">Normal</option>
+                <option value="background">Background</option>
+              </select>
+            </div>
+            <button className="btn btn-primary btn-sm" onClick={submitSchedule}>
+              <Plus size={13} /> Save trigger
+            </button>
 
-            <div className="card">
-              <div className="card-title">Configured Triggers ({detail.schedules.length})</div>
-              {detail.schedules.length === 0 ? (
-                <div className="small dim">No triggers configured for this job.</div>
-              ) : (
-                detail.schedules.map((s) => (
-                  <div
-                    key={s.id}
-                    style={{
-                      padding: 9,
-                      borderRadius: 8,
-                      border: "1px solid var(--border)",
-                      background: "var(--bg-panel)",
-                    }}
-                  >
-                    <div className="row-between">
-                      <span className="badge accent">{s.type}</span>
-                      <div className="row" style={{ gap: 4 }}>
-                        <input
-                          type="checkbox"
-                          checked={s.enabled}
-                          onChange={(e) => onToggleSchedule(s.id, e.target.checked)}
-                        />
-                        <button className="icon-btn" onClick={() => onDeleteSchedule(s.id)}>
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
+              {detail.schedules.map((s) => (
+                <div key={s.id} className="list-item">
+                  <div className="row-between">
+                    <span className="pill">{s.type}</span>
+                    <div className="row" style={{ gap: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={s.enabled}
+                        onChange={(e) => onToggleSchedule(s.id, e.target.checked)}
+                      />
+                      <button className="icon-btn icon-btn-sm" onClick={() => onDeleteSchedule(s.id)}>
+                        <Trash2 size={13} />
+                      </button>
                     </div>
-                    <div className="small dim mono" style={{ marginTop: 4 }}>
-                      {JSON.stringify(s.config)}
-                    </div>
-                    {s.nextRunAt && (
-                      <div className="small muted" style={{ marginTop: 3 }}>
-                        Next: {new Date(s.nextRunAt).toLocaleString()}
-                      </div>
-                    )}
                   </div>
-                ))
-              )}
+                  <div className="small dim mono">{JSON.stringify(s.config)}</div>
+                </div>
+              ))}
             </div>
           </>
         )}

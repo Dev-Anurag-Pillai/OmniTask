@@ -57,6 +57,7 @@ function registerIpcHandlers({
         schedulerPaused: memory.getSetting("schedulerPaused", false),
         whisperPort: memory.getSetting("whisperPort", 8178),
         defaultAutonomyMode: memory.getSetting("defaultAutonomyMode", "supervised"),
+        hasCompletedOnboarding: memory.getSetting("hasCompletedOnboarding", false),
       },
     };
   });

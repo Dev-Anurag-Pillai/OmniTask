@@ -183,6 +183,7 @@ export interface BootstrapPayload {
     schedulerPaused: boolean;
     whisperPort: number;
     defaultAutonomyMode: AutonomyMode;
+    hasCompletedOnboarding: boolean;
   };
 }
 
