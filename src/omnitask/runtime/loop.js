@@ -1,0 +1,511 @@
+const { setTimeout: delay } = require("node:timers/promises");
+const { extractJsonObject } = require("../brain/skill-compiler");
+const { requiresConfirmation } = require("./autonomy");
+const { createOsUtilities } = require("./utilities");
+const { verifyTransition } = require("./verifier");
+const { logIncident, saveScreenshot } = require("./incident-log");
+
+const RUNTIME_SYSTEM_PROMPT = `You are OmniTask's autonomous execution brain.
+Execute ANY trained job across ANY desktop app, browser, spreadsheet, terminal, or remote session using the Observe -> Think -> Act -> Verify loop.
+Follow the job's Living Skill Playbook, obey ALL permanent WHEN -> DO rules, and use working memory ops to track dynamic state across apps and loops.
+
+Respond ONLY with valid JSON:
+{
+  "observation": "Concise summary of what is visible on screen right now",
+  "reasoning": "Why this exact next step advances the goal (note any permanent rules applied)",
+  "expectedPostcondition": "What visual/window change should occur immediately after acting",
+  "memoryOps": [
+    { "op": "set"|"append"|"delete", "key": "dynamic_key", "value": any }
+  ],
+  "action": {
+    "type": "click"|"double_click"|"right_click"|"drag"|"scroll"|"type"|"press"|"launch_app"|"focus_window"|"wait"|"clipboard_read"|"clipboard_write"|"fs_list"|"fs_read_text"|"utility_exec"|"done"|"incident",
+    "x": 0-1000,
+    "y": 0-1000,
+    "toX": 0-1000,
+    "toY": 0-1000,
+    "dy": number,
+    "text": "text or chord or app target",
+    "targetLabel": "semantic description of target",
+    "path": "optional path for allowed fs_* utility",
+    "program": "optional executable for allowed utility_exec",
+    "args": ["optional args"],
+    "sensitive": false,
+    "summary": "final summary when type is done or obstacle title when type is incident"
+  }
+}`;
+
+function applyMemoryOps(memory, runId, jobId, ops) {
+  if (!Array.isArray(ops)) return;
+  for (const op of ops) {
+    if (!op || !op.key) continue;
+    if (op.op === "set") memory.memorySet(runId, jobId, op.key, op.value);
+    else if (op.op === "append") memory.memoryAppend(runId, jobId, op.key, op.value);
+    else if (op.op === "delete") memory.memoryDelete(runId, op.key);
+  }
+}
+
+function buildStepPrompt({ job, rules, memoryEntries, history, frame, recoveryHint }) {
+  const controlsPreview = (frame.controls || [])
+    .slice(0, 48)
+    .map((c, i) => `[${i + 1}] ${c.role} "${c.name}" @ (${Math.round(c.x)}, ${Math.round(c.y)})`)
+    .join("\n");
+
+  return [
+    `JOB: ${job.name}`,
+    `PLAYBOOK:\n${JSON.stringify(job.playbook, null, 2)}`,
+    `PERMANENT LEARNED RULES (ALWAYS OBEY):\n${rules.map((r, i) => `${i + 1}. WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)"}`,
+    `WORKING MEMORY:\n${JSON.stringify(memoryEntries, null, 2)}`,
+    `RECENT STEPS:\n${history.slice(-6).map((h) => `#${h.stepIndex + 1} [${h.verifyStatus}] ${h.action?.type}: ${h.thinkReason} (${h.verifyDetail})`).join("\n") || "(first step)"}`,
+    `ACTIVE WINDOW: ${frame.activeWindow?.title || "unknown"} (${frame.activeWindow?.processName || ""})`,
+    `UI CONTROLS:\n${controlsPreview || "(none reported)"}`,
+    recoveryHint ? `RECOVERY REQUIRED: ${recoveryHint}` : "",
+    `OS UTILITIES ALLOWED: ${job.allowOsUtilities ? "yes" : "no"}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function createAutonomousRuntime({
+  motor,
+  memory,
+  screenshotsDir,
+  clipboard,
+  allowedRoots,
+  onEvent = () => {},
+  wait = delay,
+} = {}) {
+  const osUtils = createOsUtilities({
+    clipboard,
+    safety: motor?.safety,
+    allowedRoots,
+  });
+
+  async function executeAction(job, action, autonomyMode, frame) {
+    const type = action?.type;
+
+    if (type === "wait") {
+      await wait(Math.min(5000, Math.max(100, Number(action.ms) || 500)));
+      return { ok: true, detail: "Waited." };
+    }
+    if (type === "click") {
+      await motor.pointer.click({ x: Number(action.x), y: Number(action.y) });
+      return { ok: true, detail: `Clicked ${action.targetLabel || `(${action.x}, ${action.y})`}.` };
+    }
+    if (type === "double_click") {
+      await motor.pointer.doubleClick({ x: Number(action.x), y: Number(action.y) });
+      return { ok: true, detail: `Double-clicked ${action.targetLabel || `(${action.x}, ${action.y})`}.` };
+    }
+    if (type === "right_click") {
+      await motor.pointer.rightClick({ x: Number(action.x), y: Number(action.y) });
+      return { ok: true, detail: `Right-clicked ${action.targetLabel || `(${action.x}, ${action.y})`}.` };
+    }
+    if (type === "drag") {
+      await motor.pointer.drag(
+        { x: Number(action.x), y: Number(action.y) },
+        { x: Number(action.toX), y: Number(action.toY) },
+      );
+      return { ok: true, detail: `Dragged to (${action.toX}, ${action.toY}).` };
+    }
+    if (type === "scroll") {
+      const point = Number.isFinite(action.x) && Number.isFinite(action.y)
+        ? { x: Number(action.x), y: Number(action.y) }
+        : undefined;
+      await motor.pointer.scroll(Number(action.dy) || 240, point);
+      return { ok: true, detail: `Scrolled ${action.dy || 240}.` };
+    }
+    if (type === "type") {
+      await motor.keyboard.type(String(action.text || ""));
+      return { ok: true, detail: `Typed ${String(action.text || "").length} character(s).` };
+    }
+    if (type === "press") {
+      await motor.keyboard.press(String(action.text || ""));
+      return { ok: true, detail: `Pressed ${action.text}.` };
+    }
+    if (type === "launch_app") {
+      const launched = await motor.apps.launchApp(String(action.text || ""), action.args);
+      return { ok: launched.launched, detail: `Launched ${launched.name}.` };
+    }
+    if (type === "focus_window") {
+      const focused = await motor.apps.focusWindow(String(action.text || ""));
+      return { ok: focused, detail: focused ? `Focused "${action.text}".` : `Window "${action.text}" not found.` };
+    }
+    if (["clipboard_read", "clipboard_write", "fs_list", "fs_read_text", "utility_exec"].includes(type)) {
+      const res = await osUtils.runUtility(job, action, { autonomyMode });
+      return { ok: res.ok, detail: JSON.stringify(res.result).slice(0, 400), utilityResult: res.result };
+    }
+
+    return { ok: false, detail: `Unsupported action type: ${type || "unknown"} (window: ${frame?.activeWindow?.title || "unknown"}).` };
+  }
+
+  async function runJob({
+    jobId,
+    triggerSource = "manual",
+    autonomyModeOverride,
+    llmConfig,
+    maxRetriesPerStep = 2,
+    externalRunId,
+    abortSignal,
+    seedMemory,
+  } = {}) {
+    const job = memory.getJob(jobId);
+    if (!job) throw Error(`Job not found: ${jobId}`);
+
+    const autonomyMode = autonomyModeOverride || job.autonomyMode || "supervised";
+    const run = externalRunId
+      ? memory.getRun(externalRunId)
+      : memory.createRun(jobId, { triggerSource, autonomyMode, status: "running" });
+
+    if (seedMemory && typeof seedMemory === "object") {
+      for (const [k, v] of Object.entries(seedMemory)) {
+        memory.memorySet(run.id, jobId, k, v);
+      }
+    }
+
+    const rules = memory.listRules(jobId);
+    const history = [];
+    const maxSteps = Math.max(1, job.maxSteps || 25);
+    let recoveryHint = "";
+    let failedAttempts = 0;
+
+    motor.safety.resetAbort();
+    const stopListener = () => motor.safety.abort("Cancelled by scheduler/watchdog");
+    if (abortSignal) {
+      if (abortSignal.aborted) stopListener();
+      else abortSignal.addEventListener("abort", stopListener, { once: true });
+    }
+
+    motor.safety.armEscape((reason) => {
+      onEvent({ type: "interrupt", runId: run.id, jobId, reason });
+    });
+
+    onEvent({ type: "run_started", run, job });
+
+    try {
+      for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
+        if (motor.safety.isAborted()) {
+          const stopped = memory.updateRun(run.id, {
+            status: "stopped",
+            summary: motor.safety.getAbortReason() || "Stopped by user (Esc).",
+          });
+          onEvent({ type: "run_finished", run: stopped, job });
+          return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+        }
+
+        const startedAt = Date.now();
+        // 1. OBSERVE
+        const beforeFrame = await motor.captureScreen({
+          includeControls: true,
+          includeBadges: autonomyMode === "guide",
+        });
+
+        const memEntries = memory.memorySnapshot(run.id);
+
+        // 2. THINK
+        let decision = null;
+        if (!llmConfig?.protocol || !llmConfig?.model) {
+          if (autonomyMode === "dry_run") {
+            decision = {
+              observation: `Active window: ${beforeFrame.activeWindow?.title || "Desktop"}.`,
+              reasoning: "Dry-run plan simulation (no model endpoint configured; stepping through playbook stages).",
+              expectedPostcondition: job.playbook?.stages?.[stepIndex]?.verifyCondition || "Complete",
+              memoryOps: [],
+              action: job.playbook?.stages?.[stepIndex]
+                ? { type: "wait", targetLabel: job.playbook.stages[stepIndex].title, summary: job.playbook.stages[stepIndex].guidance }
+                : { type: "done", summary: `Dry-run completed ${job.playbook?.stages?.length || 0} playbook stage(s).` },
+            };
+          } else {
+            throw Error("Configure a local or cloud model endpoint in Settings before running this job.");
+          }
+        } else {
+          const userContent = [
+            {
+              type: "text",
+              text: buildStepPrompt({
+                job,
+                rules,
+                memoryEntries: memEntries,
+                history,
+                frame: beforeFrame,
+                recoveryHint,
+              }),
+            },
+          ];
+          if (beforeFrame.image) {
+            userContent.push({ type: "image_url", image_url: { url: beforeFrame.image } });
+          }
+          const llmRes = await llmConfig.overrideComplete
+            ? await llmConfig.overrideComplete({
+                job,
+                rules,
+                memoryEntries: memEntries,
+                history,
+                frame: beforeFrame,
+                recoveryHint,
+                stepIndex,
+              })
+            : await motor.llm.complete({
+                ...llmConfig,
+                jsonMode: true,
+                signal: motor.safety.getSignal(),
+                messages: [
+                  { role: "system", content: RUNTIME_SYSTEM_PROMPT },
+                  { role: "user", content: userContent },
+                ],
+              });
+
+          decision =
+            typeof llmRes === "object" && llmRes?.action
+              ? llmRes
+              : extractJsonObject(llmRes?.text || "");
+        }
+
+        if (!decision || !decision.action || !decision.action.type) {
+          const incident = logIncident({
+            memory,
+            screenshotsDir,
+            runId: run.id,
+            jobId,
+            stepIndex,
+            title: "Model returned invalid or unparseable action",
+            context: { recoveryHint },
+            screenshotDataUrl: beforeFrame.image,
+          });
+          const failed = memory.updateRun(run.id, {
+            status: "failed",
+            summary: "Stopped due to invalid decision payload.",
+            errorMessage: incident.title,
+          });
+          onEvent({ type: "run_finished", run: failed, job, incident });
+          return { run: failed, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+        }
+
+        applyMemoryOps(memory, run.id, jobId, decision.memoryOps);
+        const postMem = memory.memorySnapshot(run.id);
+        const action = decision.action;
+
+        // Terminal actions
+        if (action.type === "done") {
+          const step = memory.addRunStep(run.id, {
+            stepIndex,
+            observeSummary: decision.observation || "",
+            thinkReason: decision.reasoning || "",
+            action,
+            expectedPostcondition: decision.expectedPostcondition || "",
+            verifyStatus: autonomyMode === "dry_run" ? "simulated" : "verified",
+            verifyDetail: action.summary || "Job goal achieved.",
+            memorySnapshot: postMem,
+            durationMs: Date.now() - startedAt,
+          });
+          history.push(step);
+          const doneRun = memory.updateRun(run.id, {
+            status: "completed",
+            summary: action.summary || "Job completed successfully.",
+          });
+          memory.addMessage(jobId, {
+            role: "assistant",
+            kind: "execution_event",
+            content: doneRun.summary,
+            metadata: { runId: run.id, status: "completed", steps: history.length },
+          });
+          onEvent({ type: "step_completed", run: doneRun, step });
+          onEvent({ type: "run_finished", run: doneRun, job });
+          return { run: doneRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+        }
+
+        if (action.type === "incident") {
+          const incident = logIncident({
+            memory,
+            screenshotsDir,
+            runId: run.id,
+            jobId,
+            stepIndex,
+            title: action.summary || decision.reasoning || "Job reported an obstacle",
+            context: { observation: decision.observation, action, memory: postMem },
+            screenshotDataUrl: beforeFrame.image,
+          });
+          const failedRun = memory.updateRun(run.id, {
+            status: "failed",
+            summary: `Incident logged: ${incident.title}`,
+            errorMessage: incident.title,
+          });
+          onEvent({ type: "run_finished", run: failedRun, job, incident });
+          return { run: failedRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+        }
+
+        // 3. ACT (respecting Autonomy Mode)
+        let verifyStatus = "verified";
+        let verifyDetail = "";
+        let screenshotPath = null;
+
+        if (autonomyMode === "guide") {
+          if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
+            motor.pointer.highlight({
+              action: "box",
+              x: Number(action.x),
+              y: Number(action.y),
+              w: 60,
+              h: 40,
+              text: action.targetLabel || decision.reasoning,
+            });
+          }
+          verifyStatus = "guided";
+          verifyDetail = `Highlighted recommended step: ${action.targetLabel || action.type}`;
+        } else if (autonomyMode === "dry_run") {
+          verifyStatus = "simulated";
+          verifyDetail = `Simulated ${action.type} without touching OS.`;
+        } else {
+          if (requiresConfirmation(autonomyMode, action, decision.reasoning)) {
+            const approved = await motor.safety.requestConfirmation({
+              kind: action.type === "utility_exec" ? "utility" : "custom",
+              title: `Approve ${action.type}: ${action.targetLabel || action.text || ""}`.trim(),
+              details: decision.reasoning,
+              previewImage: beforeFrame.image,
+              riskLevel: "high",
+              signal: motor.safety.getSignal(),
+            });
+            if (!approved) {
+              const stopped = memory.updateRun(run.id, {
+                status: "stopped",
+                summary: "User declined action confirmation.",
+              });
+              onEvent({ type: "run_finished", run: stopped, job });
+              return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+            }
+          }
+
+          const execRes = await executeAction(job, action, autonomyMode, beforeFrame);
+          if (execRes.utilityResult !== undefined) {
+            memory.memorySet(run.id, jobId, "_last_utility_result", execRes.utilityResult);
+          }
+
+          // 4. VERIFY & SELF-HEAL
+          const afterFrame = await motor.captureScreen({ includeControls: true });
+          const check = !execRes.ok
+            ? { ok: false, status: "failed", detail: execRes.detail }
+            : verifyTransition({
+                action,
+                beforeFrame,
+                afterFrame,
+                motor,
+                expectedPostcondition: decision.expectedPostcondition,
+              });
+
+          if (check.ok) {
+            verifyStatus = failedAttempts > 0 ? "recovered" : "verified";
+            verifyDetail = check.detail;
+            failedAttempts = 0;
+            recoveryHint = "";
+          } else {
+            failedAttempts++;
+            verifyStatus = "failed";
+            verifyDetail = check.detail;
+            screenshotPath = saveScreenshot(screenshotsDir, run.id, stepIndex, afterFrame.image);
+            recoveryHint =
+              `Previous step (${action.type}) did not produce the expected transition: ${check.detail}. ` +
+              `Attempt ${failedAttempts}/${maxRetriesPerStep}. Inspect the screen for loading states, popups, or shifted focus and adapt.`;
+
+            if (failedAttempts > maxRetriesPerStep) {
+              const step = memory.addRunStep(run.id, {
+                stepIndex,
+                observeSummary: decision.observation || "",
+                thinkReason: decision.reasoning || "",
+                action,
+                expectedPostcondition: decision.expectedPostcondition || "",
+                verifyStatus,
+                verifyDetail,
+                screenshotPath,
+                memorySnapshot: memory.memorySnapshot(run.id),
+                durationMs: Date.now() - startedAt,
+              });
+              history.push(step);
+              onEvent({ type: "step_completed", run, step });
+
+              const incident = logIncident({
+                memory,
+                screenshotsDir,
+                runId: run.id,
+                jobId,
+                stepIndex,
+                title: `Unresolved obstacle after ${maxRetriesPerStep} recovery attempt(s): ${verifyDetail}`,
+                context: {
+                  observation: decision.observation,
+                  lastAction: action,
+                  errorPolicy: job.playbook?.errorPolicy,
+                  memory: memory.memorySnapshot(run.id),
+                },
+                screenshotDataUrl: afterFrame.image,
+              });
+              const failedRun = memory.updateRun(run.id, {
+                status: "failed",
+                summary: `Paused with incident: ${incident.title}`,
+                errorMessage: incident.title,
+              });
+              onEvent({ type: "run_finished", run: failedRun, job, incident });
+              return { run: failedRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+            }
+          }
+        }
+
+        const step = memory.addRunStep(run.id, {
+          stepIndex,
+          observeSummary: decision.observation || "",
+          thinkReason: decision.reasoning || "",
+          action,
+          expectedPostcondition: decision.expectedPostcondition || "",
+          verifyStatus,
+          verifyDetail,
+          screenshotPath,
+          memorySnapshot: memory.memorySnapshot(run.id),
+          durationMs: Date.now() - startedAt,
+        });
+        history.push(step);
+        onEvent({ type: "step_completed", run, step });
+      }
+
+      const incident = logIncident({
+        memory,
+        screenshotsDir,
+        runId: run.id,
+        jobId,
+        stepIndex: maxSteps,
+        title: `Reached maximum step budget (${maxSteps}) before completion.`,
+        context: { memory: memory.memorySnapshot(run.id) },
+      });
+      const failedRun = memory.updateRun(run.id, {
+        status: "failed",
+        summary: incident.title,
+        errorMessage: incident.title,
+      });
+      onEvent({ type: "run_finished", run: failedRun, job, incident });
+      return { run: failedRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+    } catch (error) {
+      const status = motor.safety.isAborted() ? "stopped" : "failed";
+      const updated = memory.updateRun(run.id, {
+        status,
+        summary: error.message,
+        errorMessage: status === "failed" ? error.message : null,
+      });
+      if (status === "failed") {
+        logIncident({
+          memory,
+          screenshotsDir,
+          runId: run.id,
+          jobId,
+          stepIndex: history.length,
+          title: error.message,
+          context: { memory: memory.memorySnapshot(run.id) },
+        });
+      }
+      onEvent({ type: "run_finished", run: updated, job });
+      return { run: updated, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+    } finally {
+      if (abortSignal) abortSignal.removeEventListener("abort", stopListener);
+      motor.pointer.clearMarks();
+      motor.safety.disarmEscape();
+    }
+  }
+
+  return { runJob };
+}
+
+module.exports = { createAutonomousRuntime, RUNTIME_SYSTEM_PROMPT };

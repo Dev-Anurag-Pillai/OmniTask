@@ -1,0 +1,197 @@
+export type AutonomyMode = "guide" | "dry_run" | "supervised" | "autonomous";
+export type PriorityLevel = "critical" | "normal" | "background";
+export type ScheduleType = "once" | "cron" | "interval" | "chain" | "folder" | "window" | "webhook";
+export type NavTab = "jobs" | "schedule" | "logs" | "settings";
+
+export interface SkillStage {
+  id: string;
+  title: string;
+  intent: string;
+  guidance: string;
+  verifyCondition: string;
+  parameters: string[];
+}
+
+export interface LivingSkillPlaybook {
+  goal: string;
+  context: string;
+  stages: SkillStage[];
+  adaptabilityNotes: string[];
+  errorPolicy: string;
+}
+
+export interface JobRecord {
+  id: string;
+  name: string;
+  autoNamed: boolean;
+  pinned: boolean;
+  autonomyMode: AutonomyMode;
+  summary: string;
+  playbook: LivingSkillPlaybook;
+  allowOsUtilities: boolean;
+  maxSteps: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  jobId: string;
+  role: "user" | "assistant";
+  kind: string;
+  content: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface LearnedRuleRecord {
+  id: string;
+  jobId: string;
+  situation: string;
+  behavior: string;
+  source: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunRecord {
+  id: string;
+  jobId: string;
+  triggerSource: string;
+  autonomyMode: AutonomyMode;
+  status: string;
+  summary: string;
+  errorMessage: string | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+export interface RunStepRecord {
+  id: string;
+  runId: string;
+  stepIndex: number;
+  observeSummary: string;
+  thinkReason: string;
+  action: Record<string, unknown>;
+  expectedPostcondition: string;
+  verifyStatus: string;
+  verifyDetail: string;
+  screenshotPath: string | null;
+  memorySnapshot: Record<string, unknown>;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface IncidentRecord {
+  id: string;
+  runId: string;
+  jobId: string;
+  stepIndex: number;
+  title: string;
+  context: Record<string, unknown>;
+  screenshotPath: string | null;
+  status: "open" | "coached" | "dismissed";
+  resolvedRuleId: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  jobId: string;
+  type: ScheduleType;
+  config: Record<string, unknown>;
+  priority: PriorityLevel;
+  maxRuntimeMs: number;
+  retryPolicy: { maxRetries: number; backoffMs: number };
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+}
+
+export interface QueueItemSummary {
+  id: string;
+  jobId: string;
+  scheduleId: string | null;
+  priority: PriorityLevel;
+  triggerReason: string;
+  startedAt?: string | null;
+  enqueuedAt?: string;
+  attempt: number;
+}
+
+export interface SchedulerStatus {
+  paused: boolean;
+  queue: {
+    paused: boolean;
+    active: QueueItemSummary | null;
+    queued: QueueItemSummary[];
+  };
+  nextScheduled: {
+    scheduleId: string;
+    jobId: string;
+    jobName: string;
+    nextRunAt: string;
+    priority: PriorityLevel;
+  } | null;
+  webhookUrl: string | null;
+}
+
+export interface ProtocolDescriptor {
+  id: string;
+  label: string;
+  category: "local" | "cloud" | "custom";
+  defaultBaseUrl: string;
+  requiresApiKey: boolean;
+  supportsVision: boolean;
+  supportsTools: boolean;
+  endpointHint: string;
+}
+
+export interface LLMConfigView {
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+}
+
+export interface AudioStatus {
+  available: boolean;
+  mode: "local-whisper" | "web-speech-fallback";
+  endpoint: string;
+  message: string;
+}
+
+export interface BootstrapPayload {
+  version: string;
+  platform: string;
+  jobs: JobRecord[];
+  schedules: ScheduleRecord[];
+  runs: RunRecord[];
+  incidents: IncidentRecord[];
+  schedulerStatus: SchedulerStatus;
+  recording: boolean;
+  protocols: ProtocolDescriptor[];
+  llmConfig: LLMConfigView;
+  audioStatus: AudioStatus;
+  settings: {
+    theme: "dark" | "light";
+    hotkey: string;
+    startAtLogin: boolean;
+    schedulerPaused: boolean;
+    whisperPort: number;
+    defaultAutonomyMode: AutonomyMode;
+  };
+}
+
+export interface JobDetailPayload {
+  job: JobRecord;
+  messages: MessageRecord[];
+  rules: LearnedRuleRecord[];
+  schedules: ScheduleRecord[];
+  workingMemory: { runId: string | null; entries: Record<string, unknown> };
+  runs: RunRecord[];
+  incidents: IncidentRecord[];
+}

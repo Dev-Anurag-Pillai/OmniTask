@@ -1,0 +1,204 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createOmniMotor, listProtocols, validateBaseUrl } = require("../src/omnitask/motor");
+
+test("OmniMotor exposes strict protocol-neutral LLM catalog", () => {
+  const protocols = listProtocols();
+  const ids = protocols.map((p) => p.id);
+  assert.ok(ids.includes("ollama"));
+  assert.ok(ids.includes("lmstudio"));
+  assert.ok(ids.includes("local_gguf"));
+  assert.ok(ids.includes("chat_completions"));
+  assert.ok(ids.includes("messages"));
+  assert.ok(ids.includes("generative_vision"));
+  assert.ok(ids.includes("custom_rest"));
+
+  const combined = protocols.map((p) => `${p.label} ${p.endpointHint}`).join(" ").toLowerCase();
+const { BANNED_TERMS } = require("../scripts/check-brand-hygiene");
+  for (const banned of BANNED_TERMS) {
+    assert.equal(combined.includes(banned), false, `Protocol metadata leaked banned term: ${banned}`);
+  }
+});
+
+test("validateBaseUrl enforces loopback for local protocols and HTTPS for cloud", () => {
+  assert.equal(validateBaseUrl("ollama", "http://127.0.0.1:11434/"), "http://127.0.0.1:11434");
+  assert.throws(() => validateBaseUrl("ollama", "https://example.com"), /loopback/i);
+  assert.throws(() => validateBaseUrl("chat_completions", "http://example.com/v1"), /HTTPS/i);
+  assert.throws(() => validateBaseUrl("custom_rest", "https://user:pass@example.com/v1"), /credentials/i);
+});
+
+test("OmniMotor LLM router dispatches Ollama, Messages, and Generative Vision protocols and redacts keys", async () => {
+  const calls = [];
+  const fakeFetch = async (url, init) => {
+    calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
+    if (url.endsWith("/api/chat")) {
+      return new Response(
+        JSON.stringify({ message: { content: "ollama ok", tool_calls: [] } }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith("/messages")) {
+      return new Response(
+        JSON.stringify({
+          content: [
+            { type: "text", text: "messages ok" },
+            { type: "tool_use", id: "tu_1", name: "act", input: { x: 1 } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes(":generateContent")) {
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: "vision ok" }],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    throw Error(`Network leak with Bearer super-secret-key-999`);
+  };
+
+  const motor = createOmniMotor({ request: fakeFetch });
+
+  const r1 = await motor.llm.complete({
+    protocol: "ollama",
+    model: "qwen3-vl:2b-instruct",
+    messages: [{ role: "user", content: "hi" }],
+  });
+  assert.equal(r1.text, "ollama ok");
+
+  const r2 = await motor.llm.complete({
+    protocol: "messages",
+    apiKey: "test-key-123456",
+    model: "model-alpha",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "see" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+        ],
+      },
+    ],
+  });
+  assert.equal(r2.text, "messages ok");
+  assert.equal(r2.toolCalls[0].name, "act");
+  assert.equal(calls[1].init.headers["x-api-key"], "test-key-123456");
+
+  const r3 = await motor.llm.complete({
+    protocol: "generative_vision",
+    apiKey: "test-key-123456",
+    model: "vision-fast",
+    messages: [{ role: "user", content: "describe" }],
+  });
+  assert.equal(r3.text, "vision ok");
+
+  await assert.rejects(
+    () =>
+      motor.llm.complete({
+        protocol: "ollama",
+        model: "some-model:cloud",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    /cloud/i,
+  );
+
+  await assert.rejects(
+    () =>
+      motor.llm.complete({
+        protocol: "custom_rest",
+        baseUrl: "https://invalid.example/v1",
+        apiKey: "super-secret-key-999",
+        model: "m1",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    (err) => !err.message.includes("super-secret-key-999"),
+  );
+
+  motor.dispose();
+});
+
+test("OmniMotor pointer drag, keyboard, and Escape kill switch work safely", async () => {
+  const events = [];
+  let escCallback = null;
+  const fakeDriver = {
+    move: async (p) => events.push(["move", p.x, p.y]),
+    click: async (p, btn, cnt) => events.push(["click", p.x, p.y, btn, cnt]),
+    mouseDown: async (p, btn) => events.push(["down", p.x, p.y, btn]),
+    mouseUp: async (p, btn) => events.push(["up", p.x, p.y, btn]),
+    scroll: async (dy) => events.push(["scroll", dy]),
+    type: async (txt) => events.push(["type", txt]),
+    press: async (ch) => events.push(["press", ch]),
+    cursorPixels: () => ({ x: 10, y: 10 }),
+    clicks: () => 5,
+    strokes: () => 12,
+    pressing: () => false,
+  };
+  const fakeShortcut = {
+    register: (key, fn) => {
+      if (key === "Escape") escCallback = fn;
+      return true;
+    },
+    unregister: () => {
+      escCallback = null;
+    },
+    isRegistered: () => !!escCallback,
+  };
+
+  const motor = createOmniMotor({
+    driver: fakeDriver,
+    globalShortcut: fakeShortcut,
+    getBounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    wait: async () => {},
+  });
+
+  await motor.pointer.drag({ x: 100, y: 100 }, { x: 300, y: 300 }, { steps: 4, stepDelayMs: 0 });
+  assert.equal(events.some((e) => e[0] === "down"), true);
+  assert.equal(events.some((e) => e[0] === "up"), true);
+
+  await motor.keyboard.type("hello world");
+  await motor.keyboard.press("ctrl+c");
+  assert.deepEqual(events.slice(-2), [["type", "hello world"], ["press", "ctrl+c"]]);
+
+  let aborted = false;
+  motor.safety.armEscape(() => {
+    aborted = true;
+  });
+  assert.equal(motor.safety.isArmed(), true);
+  escCallback();
+  assert.equal(aborted, true);
+  assert.equal(motor.safety.isAborted(), true);
+
+  await assert.rejects(() => motor.keyboard.type("blocked"), /emergency stop/i);
+  await assert.rejects(() => motor.pointer.click({ x: 50, y: 50 }), /emergency stop/i);
+
+  // Fail-closed confirmation when no human handler is registered
+  motor.safety.resetAbort();
+  const approved = await motor.safety.requestConfirmation({
+    kind: "delete",
+    title: "Delete file?",
+  });
+  assert.equal(approved, false);
+
+  motor.dispose();
+});
+
+test("OmniMotor audio status degrades cleanly to web-speech fallback when local Whisper is offline", async () => {
+  const motor = createOmniMotor({
+    whisperVendorDir: "Z:/nonexistent-whisper-dir",
+    request: async () => {
+      throw Error("ECONNREFUSED");
+    },
+  });
+  const st = await motor.audio.status();
+  assert.equal(st.available, false);
+  assert.equal(st.mode, "web-speech-fallback");
+  motor.dispose();
+});

@@ -1,0 +1,141 @@
+{
+  "name": "omnitask",
+  "productName": "OmniTask",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Autonomous trainable AI workforce platform",
+  "author": "OmniTask Contributors",
+  "main": "src/omnitask/main/bootstrap.js",
+  "scripts": {
+    "start": "node scripts/start.js",
+    "cli": "node bin/omnitask-cli.js",
+    "test": "node --test test/motor.test.js test/brain.test.js test/runtime.test.js test/scheduler.test.js test/recorder.test.js",
+    "test:all": "node --test",
+    "build:ui": "vite build --config src/omnitask/ui/vite.config.mts",
+    "typecheck:ui": "tsc --noEmit -p src/omnitask/ui/tsconfig.json",
+    "check:brand": "node scripts/check-brand-hygiene.js",
+    "pack": "npm run build:ui && electron-builder --dir --publish never",
+    "dist": "npm run build:ui && node scripts/build-win.js",
+    "dist:win": "npm run build:ui && node scripts/build-win.js",
+    "smoke": "node scripts/smoke-omnitask.js",
+    "generate:icons": "node scripts/generate-icons.js"
+  },
+  "build": {
+    "appId": "com.omnitask.desktop",
+    "productName": "OmniTask",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/omnitask/**",
+      "!src/omnitask/ui/**",
+      "!src/omnitask/**/*.d.ts",
+      "app/**",
+      "assets/**",
+      "package.json",
+      "!node_modules/@tesseract.js-data/eng/4.0.0/**"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "icon": "assets/icon.ico",
+      "signExts": [
+        ".node",
+        "dxcompiler.dll",
+        "ffmpeg.dll",
+        "_wer.dll",
+        "vk_swiftshader.dll",
+        "vulkan-1.dll"
+      ],
+      "target": [
+        "nsis"
+      ],
+      "files": [
+        "src/omnitask/**",
+        "!src/omnitask/ui/**",
+        "!src/omnitask/**/*.d.ts",
+        "app/**",
+        "assets/**",
+        "package.json",
+        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
+        "!node_modules/@koromix/koffi-darwin-*/**",
+        "!node_modules/@koromix/koffi-linux-*/**"
+      ]
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "target": [
+        "zip",
+        "dmg"
+      ],
+      "hardenedRuntime": true,
+      "entitlements": "packaging/entitlements.mac.plist",
+      "entitlementsInherit": "packaging/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "OmniTask listens while voice teaching or dictation is active."
+      }
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ],
+      "category": "Utility",
+      "executableName": "omnitask"
+    },
+    "icon": "assets/icon.png",
+    "afterPack": "./scripts/verify-package.js",
+    "artifactName": "OmniTask-Setup-${version}.${ext}",
+    "extraResources": [
+      "THIRD_PARTY_NOTICES.md"
+    ],
+    "compression": "normal",
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "OmniTask",
+      "uninstallDisplayName": "OmniTask",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "packElevateHelper": false,
+      "artifactName": "OmniTask-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "lucide-react": "^1.94.0",
+    "marked": "18.4.1",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "electron-updater": "6.8.11",
+    "koffi": "^3.5.0",
+    "tesseract-wasm": "0.11.0",
+    "ws": "^8.23.2"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "overrides": {
+    "@electron/asar": "$@electron/asar",
+    "tar": "8.1.8",
+    "minimatch@>=7": "11.0.13",
+    "semver@7": "7.8.6"
+  }
+}

@@ -1,0 +1,249 @@
+const { ipcMain, dialog } = require("electron");
+const fs = require("node:fs");
+const { listProtocols } = require("../motor");
+const { exportJobBundle, importJobBundle, exportJobMarkdown } = require("../brain/portability");
+
+function registerIpcHandlers({
+  app,
+  motor,
+  memory,
+  compiler,
+  coaching,
+  scheduler,
+  recorder,
+  secrets,
+  getLlmConfig,
+  toggleOmniBar,
+  focusStudio,
+  broadcast,
+  setLoginItem,
+} = {}) {
+  const handle = (channel, fn) => {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, async (_event, payload) => {
+      try {
+        return { ok: true, data: await fn(payload || {}) };
+      } catch (err) {
+        return { ok: false, error: err?.message || "Unexpected error." };
+      }
+    });
+  };
+
+  // App state & navigation
+  handle("omnitask:bootstrap", async () => {
+    const audioStatus = await motor.audio.status().catch(() => ({
+      available: false,
+      mode: "web-speech-fallback",
+      endpoint: "",
+      message: "Using built-in microphone dictation fallback.",
+    }));
+    const llmCfg = getLlmConfig({ redactKey: true });
+    return {
+      version: app.getVersion(),
+      platform: process.platform,
+      jobs: memory.listJobs(),
+      schedules: memory.listSchedules(),
+      runs: memory.listRuns({ limit: 80 }),
+      incidents: memory.listIncidents(),
+      schedulerStatus: scheduler.getStatus(),
+      recording: recorder.isRecording(),
+      protocols: listProtocols(),
+      llmConfig: llmCfg,
+      audioStatus,
+      settings: {
+        theme: memory.getSetting("theme", "dark"),
+        hotkey: memory.getSetting("hotkey", "CommandOrControl+Shift+Space"),
+        startAtLogin: memory.getSetting("startAtLogin", false),
+        schedulerPaused: memory.getSetting("schedulerPaused", false),
+        whisperPort: memory.getSetting("whisperPort", 8178),
+        defaultAutonomyMode: memory.getSetting("defaultAutonomyMode", "supervised"),
+      },
+    };
+  });
+
+  handle("omnitask:window:toggle-omnibar", () => {
+    toggleOmniBar?.();
+    return true;
+  });
+
+  handle("omnitask:window:focus-studio", () => {
+    focusStudio?.();
+    return true;
+  });
+
+  // Jobs & Playbooks
+  handle("omnitask:jobs:list", ({ search } = {}) => memory.listJobs(search));
+  handle("omnitask:jobs:create", (input) => memory.createJob(input));
+  handle("omnitask:jobs:get", ({ jobId }) => ({
+    job: memory.getJob(jobId),
+    messages: memory.listMessages(jobId),
+    rules: memory.listRules(jobId, { includeInactive: true }),
+    schedules: memory.listSchedules({ jobId }),
+    workingMemory: memory.getLatestWorkingMemory(jobId),
+    runs: memory.listRuns({ jobId, limit: 30 }),
+    incidents: memory.listIncidents({ jobId }),
+  }));
+  handle("omnitask:jobs:update", ({ jobId, patch }) => memory.updateJob(jobId, patch));
+  handle("omnitask:jobs:duplicate", ({ jobId }) => memory.duplicateJob(jobId));
+  handle("omnitask:jobs:delete", ({ jobId }) => {
+    const ok = memory.deleteJob(jobId);
+    scheduler.refreshWatchers();
+    return ok;
+  });
+
+  handle("omnitask:jobs:export-json", async ({ jobId }) => {
+    const bundle = exportJobBundle(memory, jobId);
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      defaultPath: `${bundle.job.name.replace(/[^\w-]+/g, "_")}.omnitask.json`,
+      filters: [{ name: "OmniTask Job", extensions: ["json"] }],
+    });
+    if (canceled || !filePath) return { saved: false };
+    fs.writeFileSync(filePath, JSON.stringify(bundle, null, 2), "utf8");
+    return { saved: true, filePath };
+  });
+
+  handle("omnitask:jobs:export-md", async ({ jobId }) => {
+    const job = memory.getJob(jobId);
+    const md = exportJobMarkdown(memory, jobId);
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      defaultPath: `${(job?.name || "job").replace(/[^\w-]+/g, "_")}.md`,
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (canceled || !filePath) return { saved: false };
+    fs.writeFileSync(filePath, md, "utf8");
+    return { saved: true, filePath };
+  });
+
+  handle("omnitask:jobs:import-json", async ({ bundle }) => {
+    if (bundle) return importJobBundle(memory, bundle);
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      properties: ["openFile"],
+      filters: [{ name: "OmniTask Job", extensions: ["json"] }],
+    });
+    if (canceled || !filePaths?.[0]) return null;
+    const raw = JSON.parse(fs.readFileSync(filePaths[0], "utf8"));
+    return importJobBundle(memory, raw);
+  });
+
+  // Conversational Teaching & Coaching
+  handle("omnitask:teach:send", async ({ jobId, instruction }) => {
+    return compiler.compileTurn({
+      jobId,
+      instruction,
+      llmConfig: getLlmConfig(),
+    });
+  });
+
+  handle("omnitask:rules:list", ({ jobId }) => memory.listRules(jobId, { includeInactive: true }));
+  handle("omnitask:rules:add", ({ jobId, situation, behavior, source }) =>
+    memory.addRule(jobId, { situation, behavior, source: source || "manual" }),
+  );
+  handle("omnitask:rules:update", ({ ruleId, patch }) => memory.updateRule(ruleId, patch));
+  handle("omnitask:rules:delete", ({ ruleId }) => memory.deleteRule(ruleId));
+
+  handle("omnitask:coach:interrupt", ({ jobId, runId, situation, behavior }) =>
+    coaching.recordLiveInterruptRule({ jobId, runId, situation, behavior }),
+  );
+  handle("omnitask:coach:incident", ({ incidentId, situation, behavior }) =>
+    coaching.coachIncident({ incidentId, situation, behavior }),
+  );
+
+  // Runtime Execution
+  handle("omnitask:runtime:run", async ({ jobId, autonomyModeOverride }) => {
+    const job = memory.getJob(jobId);
+    if (!job) throw Error("Job not found.");
+    const mode = autonomyModeOverride || job.autonomyMode;
+    if (mode === "dry_run") {
+      // Allow immediate dry-run feedback cleanly via arbiter queue.
+      const queued = scheduler.enqueueManualJob(jobId, {
+        priority: "critical",
+        triggerReason: "manual:dry_run",
+      });
+      // Override mode temporarily for this invocation.
+      const prev = job.autonomyMode;
+      if (prev !== "dry_run") memory.updateJob(jobId, { autonomyMode: "dry_run" });
+      try {
+        return await queued.promise;
+      } finally {
+        if (prev !== "dry_run") memory.updateJob(jobId, { autonomyMode: prev });
+      }
+    }
+    const queued = scheduler.enqueueManualJob(jobId, {
+      priority: "critical",
+      triggerReason: "manual",
+    });
+    return queued.promise;
+  });
+
+  handle("omnitask:runtime:stop", () => {
+    motor.safety.abort("Emergency stop triggered from UI");
+    if (recorder.isRecording()) recorder.cancel();
+    broadcast("omnitask:interrupt", { reason: "Emergency stop triggered from UI" });
+    return true;
+  });
+
+  // Runs & Incidents
+  handle("omnitask:runs:list", ({ jobId, limit } = {}) => memory.listRuns({ jobId, limit }));
+  handle("omnitask:runs:steps", ({ runId }) => memory.listRunSteps(runId));
+  handle("omnitask:incidents:list", (filter) => memory.listIncidents(filter || {}));
+  handle("omnitask:incidents:dismiss", ({ incidentId }) =>
+    memory.resolveIncident(incidentId, { status: "dismissed" }),
+  );
+
+  // Watch & Learn Recorder
+  handle("omnitask:recorder:start", ({ jobId }) => recorder.start(jobId));
+  handle("omnitask:recorder:narrate", ({ text }) => recorder.appendNarration(text));
+  handle("omnitask:recorder:stop", () => recorder.stopAndCompile({ llmConfig: getLlmConfig() }));
+  handle("omnitask:recorder:cancel", () => recorder.cancel());
+
+  // Workday Scheduler & Arbiter
+  handle("omnitask:scheduler:status", () => scheduler.getStatus());
+  handle("omnitask:scheduler:list", (filter) => memory.listSchedules(filter || {}));
+  handle("omnitask:scheduler:add", (input) => scheduler.addSchedule(input));
+  handle("omnitask:scheduler:toggle", ({ scheduleId, enabled }) => scheduler.toggleSchedule(scheduleId, enabled));
+  handle("omnitask:scheduler:remove", ({ scheduleId }) => scheduler.removeSchedule(scheduleId));
+  handle("omnitask:scheduler:pause-all", ({ paused }) => {
+    scheduler.setMasterPaused(paused);
+    return scheduler.getStatus();
+  });
+  handle("omnitask:scheduler:cancel-queued", ({ itemId }) => scheduler.arbiter.cancelQueued(itemId));
+
+  // Settings & LLM Config
+  handle("omnitask:settings:save", ({ key, value }) => {
+    memory.setSetting(key, value);
+    if (key === "startAtLogin") setLoginItem?.(!!value);
+    if (key === "schedulerPaused") scheduler.setMasterPaused(!!value);
+    return true;
+  });
+
+  handle("omnitask:llm:save", ({ protocol, baseUrl, model, apiKey, clearApiKey }) => {
+    memory.setSetting("llmConfig", {
+      protocol,
+      baseUrl: String(baseUrl || "").trim(),
+      model: String(model || "").trim(),
+    });
+    if (clearApiKey) secrets.deleteSecret(`llm:${protocol}`);
+    else if (typeof apiKey === "string" && apiKey.trim()) {
+      secrets.setSecret(`llm:${protocol}`, apiKey.trim());
+    }
+    return getLlmConfig({ redactKey: true });
+  });
+
+  handle("omnitask:llm:test", async ({ protocol, baseUrl, model, apiKey }) => {
+    const key = apiKey?.trim() || secrets.getSecret(`llm:${protocol}`);
+    return motor.llm.testConnection({ protocol, baseUrl, model, apiKey: key });
+  });
+
+  handle("omnitask:llm:models", async ({ protocol, baseUrl, apiKey }) => {
+    const key = apiKey?.trim() || secrets.getSecret(`llm:${protocol}`);
+    return motor.llm.listModels({ protocol, baseUrl, apiKey: key });
+  });
+
+  // Audio
+  handle("omnitask:audio:status", () => motor.audio.status());
+  handle("omnitask:audio:transcribe", ({ wavDataUrl, language }) =>
+    motor.audio.transcribeWav(wavDataUrl, { language }),
+  );
+}
+
+module.exports = { registerIpcHandlers };

@@ -1,0 +1,379 @@
+const path = require("node:path");
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  globalShortcut,
+  nativeImage,
+  safeStorage,
+  clipboard,
+  desktopCapturer,
+  screen,
+} = require("electron");
+
+const { createOmniMotor } = require("../motor");
+const { openDatabase } = require("../brain/db");
+const { createMemoryStore } = require("../brain/memory");
+const { createSkillCompiler } = require("../brain/skill-compiler");
+const { createCoachingEngine } = require("../brain/coaching");
+const { createAutonomousRuntime } = require("../runtime/loop");
+const { createWorkdayScheduler } = require("../scheduler/scheduler");
+const { createWatchRecorder } = require("../recorder/recorder");
+const { createSecretStore } = require("./secrets");
+const { registerIpcHandlers } = require("./ipc");
+const {
+  createStudioWindow,
+  createOmniBarWindow,
+  createOverlayWindow,
+} = require("./windows");
+
+const ROOT_DIR = path.join(__dirname, "../../..");
+const SMOKE_MODE = process.argv.includes("--omnitask-smoke");
+
+let db = null;
+let tray = null;
+let studioWin = null;
+let omniBarWin = null;
+let overlayWin = null;
+let quitting = false;
+let motor = null;
+let scheduler = null;
+
+function broadcast(channel, payload) {
+  for (const win of [studioWin, omniBarWin]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(channel, payload);
+    }
+  }
+}
+
+function sendOverlay(eventName, ...args) {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  if (eventName === "mark" && !overlayWin.isVisible()) overlayWin.showInactive();
+  if (eventName === "clear" && overlayWin.isVisible()) overlayWin.hide();
+  overlayWin.webContents.send(eventName, ...args);
+}
+
+function focusStudio() {
+  if (!studioWin || studioWin.isDestroyed()) {
+    studioWin = createStudioWindow({
+      show: true,
+      onClose: (e) => {
+        if (!quitting && !SMOKE_MODE) {
+          e.preventDefault();
+          studioWin.hide();
+        }
+      },
+    });
+  } else {
+    studioWin.show();
+    studioWin.focus();
+  }
+}
+
+function toggleOmniBar() {
+  if (!omniBarWin || omniBarWin.isDestroyed()) {
+    omniBarWin = createOmniBarWindow();
+  }
+  if (omniBarWin.isVisible()) omniBarWin.hide();
+  else {
+    omniBarWin.show();
+    omniBarWin.focus();
+  }
+}
+
+function rebuildTray(memory) {
+  if (!tray || tray.isDestroyed()) return;
+  const paused = scheduler?.getStatus()?.paused;
+  const menu = Menu.buildFromTemplate([
+    { label: "Open OmniTask Studio", click: () => focusStudio() },
+    { label: "Toggle OmniBar", click: () => toggleOmniBar() },
+    { type: "separator" },
+    {
+      label: paused ? "Resume Scheduled Jobs" : "Pause All Scheduled Jobs",
+      click: () => scheduler?.setMasterPaused(!paused),
+    },
+    {
+      label: "Emergency Stop (Esc)",
+      click: () => {
+        motor?.safety?.abort("Emergency stop triggered from tray");
+        broadcast("omnitask:interrupt", { reason: "Emergency stop triggered from tray" });
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Quit OmniTask",
+      click: () => {
+        quitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  const status = scheduler?.getStatus();
+  const tip = paused
+    ? "OmniTask — Scheduled Jobs Paused"
+    : status?.queue?.active
+      ? "OmniTask — Active Shift Running"
+      : status?.nextScheduled
+        ? `OmniTask — Next: ${status.nextScheduled.jobName}`
+        : "OmniTask — Idle";
+  tray.setToolTip(tip);
+  memory?.getSetting?.("theme", "dark");
+}
+
+function initApp() {
+  app.setName("OmniTask");
+  if (process.platform === "win32") {
+    app.setAppUserModelId("com.omnitask.desktop");
+  }
+
+  const userDataDir = app.getPath("userData");
+  const dbPath = SMOKE_MODE ? ":memory:" : path.join(userDataDir, "omnitask.db");
+  db = openDatabase(dbPath);
+  const memory = createMemoryStore(db);
+  const secrets = createSecretStore({ safeStorage, memory });
+
+  const getLlmConfig = ({ redactKey = false } = {}) => {
+    const saved = memory.getSetting("llmConfig", {
+      protocol: "ollama",
+      baseUrl: "http://127.0.0.1:11434",
+      model: "",
+    });
+    const slot = `llm:${saved.protocol || "ollama"}`;
+    const hasApiKey = secrets.hasSecret(slot);
+    if (redactKey) {
+      return { ...saved, hasApiKey };
+    }
+    return { ...saved, apiKey: secrets.getSecret(slot) };
+  };
+
+  let driver = null;
+  let access = null;
+  if (!SMOKE_MODE) {
+    try {
+      driver = require(path.join(ROOT_DIR, "app", "native.js"));
+    } catch {
+      driver = null;
+    }
+    try {
+      const { platformAccess } = require(path.join(ROOT_DIR, "app", "controls", "platform.js"));
+      access = platformAccess((read) => read());
+    } catch {
+      access = null;
+    }
+  }
+
+  motor = createOmniMotor({
+    electron: { app, globalShortcut, desktopCapturer, screen },
+    driver,
+    access,
+    overlaySend: (mark) => sendOverlay("mark", mark),
+    overlayClear: () => sendOverlay("clear"),
+    defaultLLMConfig: () => getLlmConfig(),
+    confirmHandler: async (req) => {
+      const { dialog } = require("electron");
+      const res = await dialog.showMessageBox(studioWin || undefined, {
+        type: "warning",
+        title: "OmniTask — Action Confirmation",
+        message: req.title || "Allow this action?",
+        detail: req.details || "",
+        buttons: ["Deny", "Allow"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return res.response === 1;
+    },
+  });
+
+  const compiler = createSkillCompiler({ llm: motor.llm, memory });
+  const coaching = createCoachingEngine({ memory });
+  const runtime = createAutonomousRuntime({
+    motor,
+    memory,
+    screenshotsDir: SMOKE_MODE ? null : path.join(userDataDir, "screenshots"),
+    clipboard,
+    onEvent: (evt) => {
+      broadcast("omnitask:event", evt);
+      rebuildTray(memory);
+    },
+  });
+
+  scheduler = createWorkdayScheduler({
+    memory,
+    runtime,
+    motor,
+    getLlmConfig,
+    onUpdate: (status) => {
+      broadcast("omnitask:scheduler", status);
+      rebuildTray(memory);
+    },
+  });
+
+  const recorder = createWatchRecorder({
+    motor,
+    memory,
+    onStatus: (status) => broadcast("omnitask:recorder", status),
+  });
+
+  registerIpcHandlers({
+    app,
+    motor,
+    memory,
+    compiler,
+    coaching,
+    scheduler,
+    recorder,
+    secrets,
+    getLlmConfig,
+    toggleOmniBar,
+    focusStudio,
+    broadcast,
+    setLoginItem: (enabled) => {
+      if (app.isPackaged) {
+        app.setLoginItemSettings({ openAtLogin: enabled });
+      }
+    },
+  });
+
+  overlayWin = createOverlayWindow();
+  omniBarWin = createOmniBarWindow();
+  studioWin = createStudioWindow({
+    show: !SMOKE_MODE,
+    onClose: (e) => {
+      if (!quitting && !SMOKE_MODE) {
+        e.preventDefault();
+        studioWin.hide();
+      }
+    },
+  });
+
+  if (!SMOKE_MODE) {
+    const icon = nativeImage.createFromPath(path.join(ROOT_DIR, "assets", "tray.png")).resize({ width: 16, height: 16 });
+    tray = new Tray(icon);
+    tray.on("click", () => focusStudio());
+    rebuildTray(memory);
+    const barHotkey = memory.getSetting("hotkey", "CommandOrControl+Shift+Space");
+    try {
+      globalShortcut.register(barHotkey, () => toggleOmniBar());
+    } catch {
+      // Ignore if hotkey is claimed by another application.
+    }
+    scheduler.start();
+  } else {
+    // Deep headless smoke test for packaged OmniTask.exe.
+    const reportFile = process.env.OMNITASK_SMOKE_REPORT;
+    const consoleErrors = [];
+    const writeReport = (payload) => {
+      if (reportFile) {
+        require("node:fs").writeFileSync(reportFile, JSON.stringify(payload, null, 2));
+      }
+    };
+    studioWin.webContents.on("console-message", function (event, legacyLevel, legacyMessage) {
+      // Electron 35+ passes an event object; support both signatures defensively.
+      const isError = event?.level === "error" || (typeof legacyLevel === "number" && legacyLevel >= 3);
+      if (isError) {
+        consoleErrors.push(String(event?.message || legacyMessage || "Console error"));
+      }
+    });
+    studioWin.webContents.once("render-process-gone", (_e, details) => {
+      writeReport({ ok: false, error: `Renderer exited: ${details?.reason}`, consoleErrors });
+      quitting = true;
+      app.exit(1);
+    });
+    studioWin.webContents.once("did-finish-load", async () => {
+      try {
+        const deadline = Date.now() + 12_000;
+        let dom = null;
+        while (Date.now() < deadline) {
+          dom = await studioWin.webContents.executeJavaScript(`(() => {
+            const sidebar = document.querySelector('.sidebar');
+            const bodyText = document.body.innerText || '';
+            const hasNewJobBtn = bodyText.includes('New Trained Job');
+            const tabs = ['Jobs Studio', 'Workday Schedule', 'Run Logs & Incidents', 'Settings'];
+            const missingTabs = tabs.filter(t => !bodyText.includes(t));
+            const rootHtmlLength = document.getElementById('root')?.innerHTML?.length || 0;
+            return {
+              ready: !!sidebar && hasNewJobBtn && missingTabs.length === 0,
+              hasSidebar: !!sidebar,
+              hasNewJobBtn,
+              missingTabs,
+              rootHtmlLength,
+            };
+          })()`);
+          if (dom.ready) break;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+
+        const ipcCheck = await studioWin.webContents.executeJavaScript(`(async () => {
+          const created = await window.omnitask.invoke('omnitask:jobs:create', { name: 'Smoke IPC Job' });
+          if (!created.ok || !created.data?.id) return { ok: false, step: 'create', error: created.error };
+          const id = created.data.id;
+          const listedBefore = await window.omnitask.invoke('omnitask:jobs:list');
+          if (!listedBefore.ok || !listedBefore.data.some(j => j.id === id)) {
+            return { ok: false, step: 'list_before', error: listedBefore.error };
+          }
+          const detail = await window.omnitask.invoke('omnitask:jobs:get', { jobId: id });
+          if (!detail.ok || detail.data?.job?.name !== 'Smoke IPC Job') {
+            return { ok: false, step: 'get', error: detail.error };
+          }
+          const deleted = await window.omnitask.invoke('omnitask:jobs:delete', { jobId: id });
+          if (!deleted.ok || !deleted.data) {
+            return { ok: false, step: 'delete', error: deleted.error };
+          }
+          const listedAfter = await window.omnitask.invoke('omnitask:jobs:list');
+          if (!listedAfter.ok || listedAfter.data.some(j => j.id === id)) {
+            return { ok: false, step: 'list_after', error: 'Job still present after delete' };
+          }
+          return { ok: true, crudVerified: true };
+        })()`);
+
+        const title = studioWin.getTitle();
+        const smokeRes = {
+          ok: title === "OmniTask" && !!dom?.ready && !!ipcCheck?.ok && consoleErrors.length === 0,
+          title,
+          dom,
+          ipcCheck,
+          consoleErrors,
+          sqliteEngine: db.engine,
+          nodeVersion: process.version,
+          isPackaged: app.isPackaged,
+        };
+        writeReport(smokeRes);
+        quitting = true;
+        app.exit(smokeRes.ok ? 0 : 1);
+      } catch (err) {
+        writeReport({ ok: false, error: err.message, consoleErrors });
+        quitting = true;
+        app.exit(1);
+      }
+    });
+    setTimeout(() => {
+      writeReport({ ok: false, error: "Smoke timeout", consoleErrors });
+      quitting = true;
+      app.exit(1);
+    }, 20000).unref();
+  }
+}
+
+const gotLock = SMOKE_MODE || app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => focusStudio());
+  app.whenReady().then(initApp);
+  app.on("before-quit", async () => {
+    quitting = true;
+    await scheduler?.stop?.();
+    motor?.dispose?.();
+    db?.close?.();
+    globalShortcut.unregisterAll();
+  });
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin" && (quitting || SMOKE_MODE)) {
+      app.quit();
+    }
+  });
+}

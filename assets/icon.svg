@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="ot-bg" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141827"/>
+      <stop offset="100%" stop-color="#0B0F1A"/>
+    </linearGradient>
+    <linearGradient id="ot-ring" x1="48" y1="44" x2="212" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="ot-core" x1="88" y1="88" x2="168" y2="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ot-bg)"/>
+  <rect x="12" y="12" width="232" height="232" rx="52" stroke="url(#ot-ring)" stroke-opacity="0.32" stroke-width="2.5"/>
+  <circle cx="128" cy="128" r="68" stroke="url(#ot-ring)" stroke-width="18" stroke-linecap="round" stroke-dasharray="312 116" transform="rotate(-38 128 128)"/>
+  <circle cx="128" cy="128" r="24" fill="url(#ot-core)"/>
+  <circle cx="184" cy="84" r="14" fill="#10B981" stroke="#0B0F1A" stroke-width="5"/>
+  <path d="M128 104 L128 84 M108 128 L88 128 M128 152 L128 172" stroke="#E2E8F0" stroke-width="8" stroke-linecap="round" opacity="0.28"/>
+</svg>
