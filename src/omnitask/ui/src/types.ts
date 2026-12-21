@@ -164,6 +164,12 @@ export interface AudioStatus {
   message: string;
 }
 
+export interface TraceEntry {
+  atMs: number;
+  label: string;
+  detail?: string;
+}
+
 export interface BootstrapPayload {
   version: string;
   platform: string;
@@ -184,6 +190,7 @@ export interface BootstrapPayload {
     whisperPort: number;
     defaultAutonomyMode: AutonomyMode;
     hasCompletedOnboarding: boolean;
+    hideWindowDuringRuns: boolean;
   };
 }
 

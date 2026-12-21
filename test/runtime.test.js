@@ -79,6 +79,10 @@ test("Runtime detects failed visual transition, triggers self-recovery, and pres
   assert.equal(result.steps[0].verifyStatus, "failed");
   assert.equal(result.steps[1].verifyStatus, "recovered");
   assert.equal(result.steps[2].verifyStatus, "verified");
+  const msgs = memory.listMessages(job.id);
+  const doneMsg = msgs.find((m) => m.kind === "execution_event");
+  assert.ok(doneMsg && Array.isArray(doneMsg.metadata?.trace) && doneMsg.metadata.trace.length >= 4);
+  assert.ok(typeof doneMsg.metadata?.durationMs === "number");
   db.close();
 });
 

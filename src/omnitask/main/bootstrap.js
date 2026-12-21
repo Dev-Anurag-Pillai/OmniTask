@@ -200,26 +200,28 @@ function initApp() {
     screenshotsDir: SMOKE_MODE ? null : path.join(userDataDir, "screenshots"),
     clipboard,
     onEvent: (evt) => {
-      // Minimize Studio during live mutating desktop runs so OmniTask sees the real desktop.
-      if (!SMOKE_MODE && evt.type === "run_started") {
-        const mode = evt.run?.autonomyMode;
-        if (mode === "supervised" || mode === "autonomous") {
-          if (studioWin && !studioWin.isDestroyed() && studioWin.isVisible()) {
-            studioWin.hide();
-            studioHiddenForRun = true;
+      const hideDuringRuns = memory.getSetting("hideWindowDuringRuns", false);
+      if (!SMOKE_MODE && hideDuringRuns) {
+        if (evt.type === "run_started") {
+          const mode = evt.run?.autonomyMode;
+          if (mode === "supervised" || mode === "autonomous") {
+            if (studioWin && !studioWin.isDestroyed() && studioWin.isVisible()) {
+              studioWin.hide();
+              studioHiddenForRun = true;
+            }
+            if (omniBarWin && !omniBarWin.isDestroyed()) {
+              omniBarWin.showInactive();
+            }
           }
-          if (omniBarWin && !omniBarWin.isDestroyed()) {
-            omniBarWin.showInactive();
+        } else if (evt.type === "run_finished" || evt.type === "interrupt") {
+          if (studioHiddenForRun && studioWin && !studioWin.isDestroyed()) {
+            studioHiddenForRun = false;
+            studioWin.show();
+            studioWin.focus();
           }
-        }
-      } else if (!SMOKE_MODE && (evt.type === "run_finished" || evt.type === "interrupt")) {
-        if (studioHiddenForRun && studioWin && !studioWin.isDestroyed()) {
-          studioHiddenForRun = false;
-          studioWin.show();
-          studioWin.focus();
-        }
-        if (omniBarWin && !omniBarWin.isDestroyed() && omniBarWin.isVisible()) {
-          omniBarWin.hide();
+          if (omniBarWin && !omniBarWin.isDestroyed() && omniBarWin.isVisible()) {
+            omniBarWin.hide();
+          }
         }
       }
       broadcast("omnitask:event", evt);

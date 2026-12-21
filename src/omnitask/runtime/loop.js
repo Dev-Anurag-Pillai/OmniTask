@@ -9,6 +9,11 @@ const RUNTIME_SYSTEM_PROMPT = `You are OmniTask's autonomous execution brain.
 Execute ANY trained job across ANY desktop app, browser, spreadsheet, terminal, or remote session using the Observe -> Think -> Act -> Verify loop.
 Follow the job's Living Skill Playbook, obey ALL permanent WHEN -> DO rules, and use working memory ops to track dynamic state across apps and loops.
 
+You can interact via:
+- Real desktop GUI input: click/double_click/right_click/drag/scroll (0-1000 screen coordinates), type (text), press (keyboard shortcut or single key like "meta", "meta+i", "ctrl+l", "enter", "escape").
+- Window & app actions: focus_window (title substring), launch_app (OS alias like "settings", "calculator", "notes", "files", URI like "ms-settings:", or executable path like "notepad.exe").
+- When an action opens an app or navigates, verify the active window/screen updated on the next step before finishing with type "done".
+
 Respond ONLY with valid JSON:
 {
   "observation": "Concise summary of what is visible on screen right now",
@@ -163,6 +168,17 @@ function createAutonomousRuntime({
 
     const rules = memory.listRules(jobId);
     const history = [];
+    const trace = [];
+    const runStartMs = Date.now();
+    const recordTrace = (label, detail = "") => {
+      const entry = {
+        atMs: Date.now() - runStartMs,
+        label: String(label || ""),
+        detail: String(detail || ""),
+      };
+      trace.push(entry);
+      onEvent({ type: "status", runId: run.id, message: entry.label, entry });
+    };
     const maxSteps = Math.max(1, job.maxSteps || 25);
     let recoveryHint = "";
     let failedAttempts = 0;
@@ -175,6 +191,7 @@ function createAutonomousRuntime({
     }
 
     motor.safety.armEscape((reason) => {
+      recordTrace("Stopped", reason);
       onEvent({ type: "interrupt", runId: run.id, jobId, reason });
     });
 
@@ -183,9 +200,16 @@ function createAutonomousRuntime({
     try {
       for (let stepIndex = 0; stepIndex < maxSteps; stepIndex++) {
         if (motor.safety.isAborted()) {
+          recordTrace("Stopped by user", motor.safety.getAbortReason() || "Esc pressed");
           const stopped = memory.updateRun(run.id, {
             status: "stopped",
             summary: motor.safety.getAbortReason() || "Stopped by user (Esc).",
+          });
+          memory.addMessage(jobId, {
+            role: "assistant",
+            kind: "execution_event",
+            content: stopped.summary,
+            metadata: { runId: run.id, status: "stopped", durationMs: Date.now() - runStartMs, trace },
           });
           onEvent({ type: "run_finished", run: stopped, job });
           return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
@@ -193,16 +217,23 @@ function createAutonomousRuntime({
 
         const startedAt = Date.now();
         // 1. OBSERVE
-        onEvent({ type: "status", runId: run.id, message: `Step ${stepIndex + 1}: Observing screen…` });
+        recordTrace(`Step ${stepIndex + 1} · Observing screen`);
         const beforeFrame = await motor.captureScreen({
           includeControls: true,
           includeBadges: autonomyMode === "guide",
         });
+        recordTrace(
+          `Step ${stepIndex + 1} · Captured ${beforeFrame.bounds?.width || "?"}×${beforeFrame.bounds?.height || "?"}`,
+          `Active window: ${beforeFrame.activeWindow?.title || "Desktop"} · ${beforeFrame.controls?.length || 0} control(s)`,
+        );
 
         const memEntries = memory.memorySnapshot(run.id);
 
         // 2. THINK
-        onEvent({ type: "status", runId: run.id, message: `Step ${stepIndex + 1}: Thinking…` });
+        recordTrace(
+          `Step ${stepIndex + 1} · Thinking`,
+          llmConfig?.model ? `${llmConfig.protocol} / ${llmConfig.model}` : "Local dry-run simulation",
+        );
         let decision = null;
         if (!llmConfig?.protocol || !llmConfig?.model) {
           if (autonomyMode === "dry_run") {
@@ -249,12 +280,11 @@ function createAutonomousRuntime({
                 ...llmConfig,
                 jsonMode: true,
                 signal: motor.safety.getSignal(),
-                onRetry: ({ attempt, maxRetries, status, waitMs }) => {
-                  onEvent({
-                    type: "status",
-                    runId: run.id,
-                    message: `Endpoint busy${status ? ` (HTTP ${status})` : ""}, retrying (${attempt}/${maxRetries}) in ${Math.round(waitMs / 1000)}s…`,
-                  });
+                onRetry: ({ attempt, maxRetries, status, waitMs, detail }) => {
+                  recordTrace(
+                    `Endpoint busy${status ? ` (HTTP ${status})` : ""}, retrying (${attempt}/${maxRetries}) in ${Math.round(waitMs / 1000)}s`,
+                    detail || "",
+                  );
                 },
                 messages: [
                   { role: "system", content: RUNTIME_SYSTEM_PROMPT },
@@ -291,6 +321,10 @@ function createAutonomousRuntime({
         applyMemoryOps(memory, run.id, jobId, decision.memoryOps);
         const postMem = memory.memorySnapshot(run.id);
         const action = decision.action;
+        recordTrace(
+          `Step ${stepIndex + 1} · Decision: ${action.type}`,
+          decision.reasoning || decision.observation || "",
+        );
 
         // Terminal actions
         if (action.type === "done") {
@@ -306,6 +340,7 @@ function createAutonomousRuntime({
             durationMs: Date.now() - startedAt,
           });
           history.push(step);
+          recordTrace("Completed", action.summary || "Job goal achieved.");
           const doneRun = memory.updateRun(run.id, {
             status: "completed",
             summary: action.summary || "Job completed successfully.",
@@ -314,7 +349,13 @@ function createAutonomousRuntime({
             role: "assistant",
             kind: "execution_event",
             content: doneRun.summary,
-            metadata: { runId: run.id, status: "completed", steps: history.length },
+            metadata: {
+              runId: run.id,
+              status: "completed",
+              steps: history.length,
+              durationMs: Date.now() - runStartMs,
+              trace,
+            },
           });
           onEvent({ type: "step_completed", run: doneRun, step });
           onEvent({ type: "run_finished", run: doneRun, job });
@@ -468,6 +509,7 @@ function createAutonomousRuntime({
           durationMs: Date.now() - startedAt,
         });
         history.push(step);
+        recordTrace(`Step ${stepIndex + 1} · ${verifyStatus}`, verifyDetail);
         onEvent({ type: "step_completed", run, step });
       }
 
@@ -478,7 +520,7 @@ function createAutonomousRuntime({
         jobId,
         stepIndex: maxSteps,
         title: `Reached maximum step budget (${maxSteps}) before completion.`,
-        context: { memory: memory.memorySnapshot(run.id) },
+        context: { memory: memory.memorySnapshot(run.id), trace },
       });
       const failedRun = memory.updateRun(run.id, {
         status: "failed",
@@ -489,6 +531,7 @@ function createAutonomousRuntime({
       return { run: failedRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
     } catch (error) {
       const status = motor.safety.isAborted() ? "stopped" : "failed";
+      recordTrace(status === "stopped" ? "Stopped" : "Error", error.message);
       const updated = memory.updateRun(run.id, {
         status,
         summary: error.message,
@@ -502,9 +545,15 @@ function createAutonomousRuntime({
           jobId,
           stepIndex: history.length,
           title: error.message,
-          context: { memory: memory.memorySnapshot(run.id) },
+          context: { memory: memory.memorySnapshot(run.id), trace },
         });
       }
+      memory.addMessage(jobId, {
+        role: "assistant",
+        kind: "execution_event",
+        content: error.message,
+        metadata: { runId: run.id, status, durationMs: Date.now() - runStartMs, trace },
+      });
       onEvent({ type: "run_finished", run: updated, job });
       return { run: updated, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
     } finally {

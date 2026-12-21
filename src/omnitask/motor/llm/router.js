@@ -417,7 +417,7 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
       throw Error("Cloud proxy models are disabled in local loopback mode.");
     }
 
-    const signal = combineSignal(merged.signal, merged.timeoutMs || 90000);
+    const signal = combineSignal(merged.signal, merged.timeoutMs || 35000);
     const apiKey = String(merged.apiKey || "").trim();
     const retryOpts = {
       maxRetries: merged.maxRetries ?? 2,
@@ -604,6 +604,11 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
         },
       };
     } catch (error) {
+      if (error?.name === "TimeoutError") {
+        throw Error(
+          `Request timed out after ${Math.round((merged.timeoutMs || 35000) / 1000)}s waiting for model "${model}". The model may be overloaded — try again or pick another model in Settings.`,
+        );
+      }
       throw Error(redactError(error.message, apiKey));
     }
   }
@@ -611,17 +616,42 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
   async function testConnection(config = {}) {
     try {
       const models = await listModels(config);
-      if (config.model && models.length && !models.includes(config.model)) {
+      const selectedModel = String(config.model || "").trim();
+      if (selectedModel && models.length && !models.includes(selectedModel)) {
         return {
           ok: true,
-          message: `Connected (${models.length} models found). Note: "${config.model}" was not listed by this endpoint.`,
+          message: `Connected (${models.length} models found). "${selectedModel}" was not listed — click a model below.`,
           models,
         };
+      }
+      if (selectedModel) {
+        const start = Date.now();
+        try {
+          await complete({
+            ...config,
+            model: selectedModel,
+            maxRetries: 0,
+            timeoutMs: 12000,
+            maxTokens: 16,
+            messages: [{ role: "user", content: "Reply OK" }],
+          });
+          return {
+            ok: true,
+            message: `Connected. Model "${selectedModel}" responded in ${Date.now() - start}ms.`,
+            models,
+          };
+        } catch (pingErr) {
+          return {
+            ok: false,
+            message: `Endpoint reachable (${models.length} models found), but "${selectedModel}" failed: ${redactError(pingErr.message, config.apiKey)}`,
+            models,
+          };
+        }
       }
       return {
         ok: true,
         message: models.length
-          ? `Connected. Found ${models.length} model(s).`
+          ? `Connected. Found ${models.length} model(s). Click one below to select it.`
           : "Connected, no models reported yet.",
         models,
       };

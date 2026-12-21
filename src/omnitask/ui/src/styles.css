@@ -93,8 +93,8 @@ pre,
 /* Main Shell */
 .app-shell {
   display: flex;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
   background: var(--bg);
   overflow: hidden;
 }
@@ -655,7 +655,7 @@ pre,
 
 /* Pill Composer */
 .composer-area {
-  padding: 0 20px 18px;
+  padding: 6px 20px 20px;
   flex-shrink: 0;
 }
 
@@ -697,7 +697,82 @@ pre,
   margin: 7px auto 0;
   text-align: center;
   font-size: 11.5px;
+  line-height: 1.4;
   color: var(--text-muted);
+}
+
+/* Collapsible Thinking / Live Reasoning Trace */
+.thinking-block {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 700px;
+}
+
+.thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+.thinking-toggle:hover {
+  color: var(--text);
+}
+
+@keyframes ot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.thinking-shimmer {
+  animation: ot-pulse 1.6s ease-in-out infinite;
+  color: var(--text-secondary);
+}
+
+.thinking-timeline {
+  margin: 6px 0 6px 6px;
+  padding: 4px 0 4px 14px;
+  border-left: 2px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thinking-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.thinking-entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.thinking-time {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.thinking-detail {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  padding-left: 44px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* Right Collapsible Inspector */

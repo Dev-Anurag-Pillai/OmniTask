@@ -15,6 +15,7 @@ import type {
   SchedulerStatus,
   ScheduleRecord,
   ScheduleType,
+  TraceEntry,
 } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { JobWorkspace } from "./components/JobWorkspace";
@@ -48,8 +49,11 @@ function StudioApp() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [jobDetail, setJobDetail] = useState<JobDetailPayload | null>(null);
   const [liveSteps, setLiveSteps] = useState<RunStepRecord[]>([]);
+  const [liveTrace, setLiveTrace] = useState<TraceEntry[]>([]);
   const [liveStatus, setLiveStatus] = useState("");
   const [isRunning, setIsRunning] = useState(false);
+  const [isTeaching, setIsTeaching] = useState(false);
+  const [runElapsedSec, setRunElapsedSec] = useState(0);
   const [isRecording, setIsRecording] = useState(false);
   const [interruptBanner, setInterruptBanner] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -93,25 +97,41 @@ function StudioApp() {
   }, [selectedJobId, loadJobDetail]);
 
   useEffect(() => {
+    if (!isRunning) {
+      setRunElapsedSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = setInterval(() => {
+      setRunElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 500);
+    return () => clearInterval(timer);
+  }, [isRunning]);
+
+  useEffect(() => {
     const unsubEvent = subscribe("omnitask:event", (evt) => {
       const ev = evt as {
         type: string;
         step?: RunStepRecord;
         reason?: string;
         message?: string;
+        entry?: TraceEntry;
       };
       if (ev.type === "run_started") {
         setIsRunning(true);
         setLiveSteps([]);
+        setLiveTrace([]);
         setLiveStatus("Starting…");
         setInterruptBanner(null);
-      } else if (ev.type === "status" && ev.message) {
-        setLiveStatus(ev.message);
+      } else if (ev.type === "status") {
+        if (ev.message) setLiveStatus(ev.message);
+        if (ev.entry) setLiveTrace((prev) => [...prev, ev.entry!]);
       } else if (ev.type === "step_completed" && ev.step) {
         setLiveSteps((prev) => [...prev, ev.step!]);
       } else if (ev.type === "run_finished") {
         setIsRunning(false);
         setLiveStatus("");
+        setLiveTrace([]);
         refreshAll().catch(() => {});
         if (selectedJobId) loadJobDetail(selectedJobId).catch(() => {});
       } else if (ev.type === "interrupt") {
@@ -215,8 +235,11 @@ function StudioApp() {
           <JobWorkspace
             detail={jobDetail}
             liveSteps={liveSteps}
+            liveTrace={liveTrace}
             liveStatus={liveStatus}
             isRunning={isRunning}
+            isTeaching={isTeaching}
+            runElapsedSec={runElapsedSec}
             isRecording={isRecording}
             interruptBanner={interruptBanner}
             sidebarOpen={sidebarOpen}
@@ -229,9 +252,14 @@ function StudioApp() {
               handleSaveJobPatch(jobDetail.job.id, { autonomyMode })
             }
             onTeach={async (instruction) => {
-              await call("omnitask:teach:send", { jobId: jobDetail.job.id, instruction });
-              await refreshAll();
-              await loadJobDetail(jobDetail.job.id);
+              setIsTeaching(true);
+              try {
+                await call("omnitask:teach:send", { jobId: jobDetail.job.id, instruction });
+                await refreshAll();
+                await loadJobDetail(jobDetail.job.id);
+              } finally {
+                setIsTeaching(false);
+              }
             }}
             onToggleRun={async () => {
               if (isRunning) {
@@ -357,6 +385,7 @@ function StudioApp() {
           audioStatus={boot.audioStatus}
           theme={theme}
           startAtLogin={boot.settings.startAtLogin}
+          hideWindowDuringRuns={boot.settings.hideWindowDuringRuns}
           hotkey={boot.settings.hotkey}
           sidebarOpen={sidebarOpen}
           onOpenSidebar={() => setSidebarOpen(true)}

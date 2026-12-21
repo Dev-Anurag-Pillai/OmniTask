@@ -19,13 +19,17 @@ import type {
   AutonomyMode,
   JobDetailPayload,
   RunStepRecord,
+  TraceEntry,
 } from "../types";
 
 interface JobWorkspaceProps {
   detail: JobDetailPayload;
   liveSteps: RunStepRecord[];
+  liveTrace: TraceEntry[];
   liveStatus: string;
   isRunning: boolean;
+  isTeaching: boolean;
+  runElapsedSec: number;
   isRecording: boolean;
   interruptBanner: string | null;
   sidebarOpen: boolean;
@@ -49,11 +53,63 @@ const STARTERS = [
   "Check an alert window and take the right recovery action",
 ];
 
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function ThinkingBlock({
+  label,
+  active,
+  trace,
+  defaultOpen = false,
+}: {
+  label: string;
+  active: boolean;
+  trace: TraceEntry[];
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+
+  return (
+    <div className="thinking-block">
+      <button className="thinking-toggle" onClick={() => setOpen((v) => !v)}>
+        <span className={active ? "thinking-shimmer" : ""}>{label}</span>
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+      </button>
+      {open && (
+        <div className="thinking-timeline">
+          {trace.length === 0 ? (
+            <div className="thinking-detail" style={{ paddingLeft: 0 }}>
+              Preparing…
+            </div>
+          ) : (
+            trace.map((entry, idx) => (
+              <div key={`${entry.atMs}-${idx}`} className="thinking-entry">
+                <div className="thinking-entry-head">
+                  <span className="thinking-time">{formatElapsed(entry.atMs)}</span>
+                  <span>{entry.label}</span>
+                </div>
+                {entry.detail && <div className="thinking-detail">{entry.detail}</div>}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function JobWorkspace({
   detail,
   liveSteps,
+  liveTrace,
   liveStatus,
   isRunning,
+  isTeaching,
+  runElapsedSec,
   isRecording,
   interruptBanner,
   sidebarOpen,
@@ -85,7 +141,7 @@ export function JobWorkspace({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [detail.messages.length, liveSteps.length]);
+  }, [detail.messages.length, liveSteps.length, liveTrace.length, isRunning, isTeaching]);
 
   const openIncidents = detail.incidents.filter((i) => i.status === "open").length;
 
@@ -137,7 +193,7 @@ export function JobWorkspace({
     await onTeach(text);
   }
 
-  const isEmpty = detail.messages.length === 0 && liveSteps.length === 0;
+  const isEmpty = detail.messages.length === 0 && liveSteps.length === 0 && !isRunning && !isTeaching;
 
   return (
     <div className="workspace">
@@ -219,14 +275,54 @@ export function JobWorkspace({
             </div>
           ) : (
             <>
-              {detail.messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={msg.role === "user" ? "msg-user" : "msg-assistant"}
-                >
-                  {msg.content}
-                </div>
-              ))}
+              {detail.messages.map((msg) => {
+                const trace = Array.isArray(msg.metadata?.trace)
+                  ? (msg.metadata.trace as TraceEntry[])
+                  : null;
+                const durMs = typeof msg.metadata?.durationMs === "number" ? msg.metadata.durationMs : 0;
+                const durLabel = durMs >= 1000 ? `${Math.round(durMs / 1000)}s` : `${durMs}ms`;
+                return (
+                  <div
+                    key={msg.id}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: msg.role === "user" ? "flex-end" : "flex-start",
+                      gap: 6,
+                    }}
+                  >
+                    {msg.role === "assistant" && trace && trace.length > 0 && (
+                      <ThinkingBlock
+                        label={`Thought for ${durLabel}`}
+                        active={false}
+                        trace={trace}
+                        defaultOpen={false}
+                      />
+                    )}
+                    <div className={msg.role === "user" ? "msg-user" : "msg-assistant"}>
+                      {msg.content}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {isTeaching && (
+                <ThinkingBlock
+                  label="Thinking…"
+                  active={true}
+                  trace={[{ atMs: 0, label: "Compiling instructions into Living Skill Playbook…" }]}
+                  defaultOpen={false}
+                />
+              )}
+
+              {isRunning && (
+                <ThinkingBlock
+                  label={`Thinking… ${runElapsedSec}s${liveStatus ? ` · ${liveStatus}` : ""}`}
+                  active={true}
+                  trace={liveTrace}
+                  defaultOpen={true}
+                />
+              )}
 
               {liveSteps.map((step) => {
                 const open = expandedStep === step.id;
@@ -271,11 +367,6 @@ export function JobWorkspace({
                   </div>
                 );
               })}
-              {isRunning && liveStatus && (
-                <div className="small dim" style={{ padding: "4px 2px" }}>
-                  {liveStatus}
-                </div>
-              )}
               <div ref={endRef} />
             </>
           )}
@@ -382,7 +473,7 @@ export function JobWorkspace({
               className="icon-btn send"
               title="Send"
               aria-label="Send"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || isTeaching}
               onClick={submitDraft}
             >
               <ArrowUp size={17} />

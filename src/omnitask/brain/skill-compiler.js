@@ -202,6 +202,7 @@ function createSkillCompiler({ llm, memory } = {}) {
           jsonMode: true,
           temperature: 0.2,
           maxRetries: 1,
+          timeoutMs: 20000,
           messages: [
             { role: "system", content: COMPILER_SYSTEM_PROMPT },
             { role: "user", content: prompt },

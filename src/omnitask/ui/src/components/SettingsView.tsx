@@ -10,6 +10,7 @@ interface SettingsViewProps {
   audioStatus: AudioStatus;
   theme: "dark" | "light";
   startAtLogin: boolean;
+  hideWindowDuringRuns: boolean;
   hotkey: string;
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
@@ -26,6 +27,7 @@ export function SettingsView({
   audioStatus,
   theme,
   startAtLogin,
+  hideWindowDuringRuns,
   hotkey,
   sidebarOpen,
   onOpenSidebar,
@@ -226,6 +228,14 @@ export function SettingsView({
                   type="checkbox"
                   checked={startAtLogin}
                   onChange={(e) => onSaveSetting("startAtLogin", e.target.checked)}
+                />
+              </label>
+              <label className="switch-row muted">
+                <span>Hide window during runs</span>
+                <input
+                  type="checkbox"
+                  checked={hideWindowDuringRuns}
+                  onChange={(e) => onSaveSetting("hideWindowDuringRuns", e.target.checked)}
                 />
               </label>
             </div>
