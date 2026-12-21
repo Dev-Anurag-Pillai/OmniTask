@@ -37,6 +37,9 @@ export interface ScreenCaptureOptions {
   mode?: "display" | "window" | "crop";
   displayId?: string;
   windowId?: string;
+  maxWidth?: number;
+  quality?: number;
+  controlsTimeoutMs?: number;
   includeControls?: boolean;
   includeEditControls?: boolean;
   includeBadges?: boolean;
@@ -50,9 +53,21 @@ export interface ScreenCaptureResult {
   scaleFactor: number;
   activeWindow: WindowInfo | null;
   controls: ControlElement[];
+  captureMode?: "dxgi-stream" | "capturer-fallback" | "capturer-window" | "mock";
+  captureMs?: number;
   badges?: Array<{ number: number; x: number; y: number; controlId: string }>;
   ocrText?: string;
   timestamp: number;
+}
+
+export interface LiveScreenStats {
+  mode: "idle" | "dxgi-stream" | "capturer-fallback";
+  active: boolean;
+  pushActive: boolean;
+  frameCount: number;
+  streamInitMs: number;
+  lastGrabMs: number;
+  avgGrabMs: number;
 }
 
 export interface PointerHighlight {
@@ -134,6 +149,31 @@ export interface ConfirmationRequest {
 
 export interface OmniMotor {
   captureScreen(options?: ScreenCaptureOptions): Promise<ScreenCaptureResult>;
+  waitForFrameChange(
+    beforeFrame: ScreenCaptureResult,
+    options?: {
+      maxWaitMs?: number;
+      pollMs?: number;
+      settleMs?: number;
+      minChangeRatio?: number;
+      includeControls?: boolean;
+      controlsTimeoutMs?: number;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ changed: boolean; waitedMs: number; frame: ScreenCaptureResult }>;
+  liveScreen: {
+    start(options?: { maxWidth?: number; fps?: number }): Promise<{ ok: boolean; mode: string; initMs: number }>;
+    stop(): void;
+    isActive(): boolean;
+    grabFrame(options?: { maxWidth?: number; quality?: number; cropBox?: { x: number; y: number; w: number; h: number } }): Promise<Record<string, unknown>>;
+    latestFrame(): Record<string, unknown> | null;
+    markBaseline(): Promise<boolean>;
+    subscribeFrames(
+      listener: (frame: { image: string; width?: number; height?: number; changeRatio?: number; grabMs?: number; timestamp: number }) => void,
+      options?: { intervalMs?: number; quality?: number; minChangeRatio?: number },
+    ): Promise<() => void>;
+    stats(): LiveScreenStats;
+  };
   diffFrames(beforeDataUrl: string, afterDataUrl: string, area?: { x: number; y: number; w: number; h: number }): boolean;
   probeControlAt(point: Point): Promise<ControlElement | null>;
   pointer: {
@@ -173,6 +213,14 @@ export interface OmniMotor {
     listModels(config: { protocol: string; baseUrl?: string; apiKey?: string; signal?: AbortSignal }): Promise<string[]>;
     testConnection(config: { protocol: string; baseUrl?: string; apiKey?: string; model?: string; signal?: AbortSignal }): Promise<{ ok: boolean; message: string; models: string[] }>;
     complete(request: LLMRequest): Promise<LLMResponse>;
+    openLiveStream(options: Record<string, unknown>): {
+      connect(opts?: { timeoutMs?: number }): Promise<{ connectMs: number; model: string }>;
+      sendFrame(dataUrl: string): boolean;
+      sendText(text: string, opts?: { turnComplete?: boolean; imageDataUrl?: string }): boolean;
+      sendToolResponses(responses: Array<{ id: string; name: string; response: Record<string, unknown> }>): boolean;
+      close(reason?: string): void;
+      isOpen(): boolean;
+    };
   };
   safety: {
     armEscape(handler: () => void): void;

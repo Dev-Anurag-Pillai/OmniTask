@@ -63,6 +63,18 @@ const PROTOCOLS = Object.freeze([
     endpointHint: "HTTPS base URL accepting :generateContent with API key auth.",
   },
   {
+    id: "live_websocket",
+    label: "Cloud API — Live Stream Protocol (WebSocket)",
+    category: "cloud",
+    transport: "websocket",
+    defaultBaseUrl:
+      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+    requiresApiKey: true,
+    supportsVision: true,
+    supportsTools: true,
+    endpointHint: "WSS bidirectional live streaming endpoint for real-time screen frames and tool calls.",
+  },
+  {
     id: "custom_rest",
     label: "Custom REST Gateway",
     category: "custom",
@@ -111,6 +123,15 @@ function validateBaseUrl(protocolId, rawUrl) {
   }
   if (parsed.username || parsed.password) {
     throw Error("Do not embed credentials inside the endpoint URL.");
+  }
+  if (proto.transport === "websocket") {
+    if (proto.category === "cloud" && parsed.protocol !== "wss:") {
+      throw Error("Cloud live stream endpoints must use WSS (TLS).");
+    }
+    if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
+      throw Error("Live stream endpoints must use ws:// or wss://.");
+    }
+    return parsed.href.replace(/\/+$/, "");
   }
   if (proto.category === "local" && !isLoopbackUrl(parsed.href)) {
     throw Error(`${proto.label} allows loopback addresses only (127.0.0.1 / localhost).`);

@@ -5,11 +5,13 @@ const {
   Tray,
   Menu,
   globalShortcut,
+  ipcMain,
   nativeImage,
   safeStorage,
   clipboard,
   desktopCapturer,
   screen,
+  session,
   shell,
 } = require("electron");
 
@@ -169,7 +171,7 @@ function initApp() {
   }
 
   motor = createOmniMotor({
-    electron: { app, globalShortcut, desktopCapturer, screen, nativeImage, shell },
+    electron: { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, session, nativeImage, shell },
     driver,
     access,
     overlaySend: (mark) => sendOverlay("mark", mark),

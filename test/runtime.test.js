@@ -263,3 +263,195 @@ test("All 4 modes work properly: Guide highlights & stops in 1 step, Dry-Run sim
   fs.rmSync(tmpRoot, { recursive: true, force: true });
   db.close();
 });
+
+test("Runtime executes multi-action batch with fast waitForFrameChange and stops cleanly on mid-batch Esc", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({ name: "Batch Job", autonomyMode: "autonomous", maxSteps: 4 });
+  const events = [];
+  let waitForChangeCalls = 0;
+
+  const motor = createOmniMotor({
+    driver: {
+      move: async () => {},
+      click: async (p) => events.push(["click", p.x, p.y]),
+      type: async (t) => events.push(["type", t]),
+      press: async (k) => events.push(["press", k]),
+      scroll: async () => {},
+      cursorPixels: () => ({ x: 0, y: 0 }),
+    },
+    wait: async () => {},
+  });
+  motor.captureScreen = async () => ({
+    image: "data:image/jpeg;base64,BEFORE",
+    activeWindow: { title: "Form" },
+    controls: [],
+    captureMode: "dxgi-stream",
+    captureMs: 14,
+  });
+  motor.waitForFrameChange = async () => {
+    waitForChangeCalls++;
+    return {
+      changed: true,
+      waitedMs: 110,
+      frame: {
+        image: "data:image/jpeg;base64,AFTER",
+        activeWindow: { title: "Form - Submitted" },
+        controls: [],
+        captureMode: "dxgi-stream",
+        captureMs: 12,
+      },
+    };
+  };
+  motor.diffFrames = (a, b) => a === b;
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock-vision",
+      overrideComplete: async ({ stepIndex }) => {
+        if (stepIndex === 0) {
+          return {
+            observation: "Input field visible",
+            reasoning: "Click, type query, submit in one turn",
+            actions: [
+              { type: "click", x: 300, y: 200, targetLabel: "Search box" },
+              { type: "type", text: "hello" },
+              { type: "press", text: "enter" },
+            ],
+          };
+        }
+        return {
+          observation: "Results shown",
+          reasoning: "Done",
+          action: { type: "done", summary: "Submitted batch." },
+        };
+      },
+    },
+  });
+
+  assert.equal(res.run.status, "completed");
+  assert.equal(events.length, 3);
+  assert.equal(events[0][0], "click");
+  assert.deepEqual(events[1], ["type", "hello"]);
+  assert.deepEqual(events[2], ["press", "enter"]);
+  assert.equal(waitForChangeCalls, 1);
+  assert.equal(res.steps[0].action.type, "batch");
+  assert.ok(res.steps[0].verifyDetail.includes("batch 3/3"));
+  db.close();
+});
+
+test("Runtime runs live_websocket end-to-end streaming frames and executing tool calls", async () => {
+  const { EventEmitter } = require("node:events");
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({ name: "Live Stream Job", autonomyMode: "autonomous", maxSteps: 5 });
+
+  const pressed = [];
+  const pushedFrames = [];
+  let frameListener = null;
+
+  class MockWS extends EventEmitter {
+    constructor() {
+      super();
+      this.readyState = 0;
+      setImmediate(() => {
+        this.readyState = 1;
+        this.emit("open");
+      });
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.setup) {
+        setImmediate(() => this.emit("message", JSON.stringify({ setupComplete: {} })));
+      }
+      if (msg.realtimeInput?.mediaChunks?.[0]) {
+        pushedFrames.push(msg.realtimeInput.mediaChunks[0].data);
+      }
+      if (msg.clientContent) {
+        setImmediate(() => {
+          frameListener?.({ image: "data:image/jpeg;base64,QUFBQQ==", timestamp: Date.now() });
+          this.emit(
+            "message",
+            JSON.stringify({
+              toolCall: {
+                functionCalls: [{ id: "tc_1", name: "desktop_action", args: { type: "press", text: "meta+i" } }],
+              },
+            }),
+          );
+        });
+      }
+      if (msg.toolResponse) {
+        setImmediate(() => {
+          this.emit(
+            "message",
+            JSON.stringify({
+              toolCall: {
+                functionCalls: [{ id: "tc_2", name: "finish_job", args: { summary: "Settings opened live." } }],
+              },
+            }),
+          );
+        });
+      }
+    }
+    close() {
+      this.readyState = 3;
+      this.emit("close", 1000, Buffer.from("ok"));
+    }
+  }
+
+  const motor = createOmniMotor({
+    driver: {
+      press: async (k) => pressed.push(k),
+      cursorPixels: () => ({ x: 0, y: 0 }),
+    },
+    wait: async () => {},
+    WebSocketImpl: MockWS,
+  });
+  motor.liveScreen.start = async () => ({ ok: true, mode: "dxgi-stream", initMs: 5 });
+  motor.liveScreen.subscribeFrames = async (fn) => {
+    frameListener = fn;
+    return () => {
+      frameListener = null;
+    };
+  };
+  motor.captureScreen = async () => ({
+    image: "data:image/jpeg;base64,INIT",
+    activeWindow: { title: "Desktop" },
+    controls: [],
+    captureMode: "dxgi-stream",
+    captureMs: 11,
+  });
+  motor.waitForFrameChange = async () => ({
+    changed: true,
+    waitedMs: 95,
+    frame: {
+      image: "data:image/jpeg;base64,QkJCQg==",
+      activeWindow: { title: "Settings" },
+      controls: [],
+      captureMode: "dxgi-stream",
+      captureMs: 12,
+    },
+  });
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "live_websocket",
+      baseUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+      apiKey: "ws-test-key-9999",
+      model: "live-model",
+    },
+  });
+
+  assert.equal(res.run.status, "completed");
+  assert.equal(res.run.summary, "Settings opened live.");
+  assert.deepEqual(pressed, ["meta+i"]);
+  assert.ok(pushedFrames.includes("QUFBQQ=="));
+  assert.ok(pushedFrames.includes("QkJCQg=="));
+  motor.dispose();
+  db.close();
+});

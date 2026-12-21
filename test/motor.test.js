@@ -293,3 +293,131 @@ test("OmniMotor Win32 apps.listWindows enumerates live windows without Koffi err
   assert.ok(wins.length > 0, "Expected at least one visible titled window on Windows");
   motor.dispose();
 });
+
+test("liveScreen fallback grabs frames, detects change via waitForChange, and tracks stats", async () => {
+  const { createLiveScreen } = require("../src/omnitask/motor/live-screen");
+  let count = 0;
+  const frames = [
+    "data:image/jpeg;base64,FRAME_1",
+    "data:image/jpeg;base64,FRAME_1",
+    "data:image/jpeg;base64,FRAME_2",
+  ];
+  const live = createLiveScreen({
+    fallbackGrab: async () => ({
+      image: frames[Math.min(count++, frames.length - 1)],
+      width: 1280,
+      height: 720,
+    }),
+    diffFrames: (a, b) => a === b,
+    wait: async () => {},
+  });
+
+  const first = await live.grabFrame();
+  assert.equal(first.mode, "capturer-fallback");
+  assert.equal(first.image, "data:image/jpeg;base64,FRAME_1");
+
+  const waited = await live.waitForChange(first, { maxWaitMs: 500, pollMs: 1, settleMs: 0 });
+  assert.equal(waited.changed, true);
+  assert.equal(waited.frame.image, "data:image/jpeg;base64,FRAME_2");
+
+  const st = live.stats();
+  assert.ok(st.frameCount >= 3);
+  live.stop();
+});
+
+test("live_websocket protocol connects via WebSocket, streams JPEG frames, handles tool calls, and redacts API keys", async () => {
+  const { EventEmitter } = require("node:events");
+  const { createLiveStreamSession } = require("../src/omnitask/motor/llm/live-stream");
+
+  const sent = [];
+  let capturedHeaders = null;
+  class MockWebSocket extends EventEmitter {
+    constructor(_url, opts) {
+      super();
+      capturedHeaders = opts?.headers;
+      this.readyState = 0;
+      setImmediate(() => {
+        this.readyState = 1;
+        this.emit("open");
+      });
+    }
+    send(raw) {
+      const parsed = JSON.parse(raw);
+      sent.push(parsed);
+      if (parsed.setup) {
+        setImmediate(() => this.emit("message", JSON.stringify({ setupComplete: {} })));
+      }
+      if (parsed.clientContent) {
+        setImmediate(() => {
+          this.emit(
+            "message",
+            JSON.stringify({
+              serverContent: { modelTurn: { parts: [{ text: "Watching screen" }] } },
+            }),
+          );
+          this.emit(
+            "message",
+            JSON.stringify({
+              toolCall: {
+                functionCalls: [{ id: "fc_1", name: "desktop_action", args: { type: "press", text: "meta+i" } }],
+              },
+            }),
+          );
+        });
+      }
+    }
+    close() {
+      this.readyState = 3;
+      this.emit("close", 1000, Buffer.from("done"));
+    }
+  }
+
+  let toolCallsSeen = [];
+  const textSeen = [];
+  const session = createLiveStreamSession({
+    wsUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+    apiKey: "live-secret-key-4242",
+    model: "live-vision-model",
+    systemInstruction: "Watch live screen.",
+    tools: [{ name: "desktop_action", description: "Act", parameters: { type: "object", properties: {} } }],
+    onText: (t) => textSeen.push(t),
+    onToolCall: (calls) => {
+      toolCallsSeen = calls;
+    },
+    WebSocketImpl: MockWebSocket,
+  });
+
+  const info = await session.connect({ timeoutMs: 2000 });
+  assert.equal(info.model, "models/live-vision-model");
+  assert.equal(capturedHeaders["x-goog-api-key"], "live-secret-key-4242");
+  assert.equal(session.isOpen(), true);
+
+  assert.equal(session.sendFrame("data:image/jpeg;base64,AAAA"), true);
+  assert.equal(sent.some((m) => m.realtimeInput?.mediaChunks?.[0]?.data === "AAAA"), true);
+
+  session.sendText("Open settings", { turnComplete: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(textSeen.join(""), "Watching screen");
+  assert.equal(toolCallsSeen[0].name, "desktop_action");
+  assert.equal(toolCallsSeen[0].arguments.text, "meta+i");
+
+  assert.equal(session.sendToolResponses([{ id: "fc_1", name: "desktop_action", response: { ok: true } }]), true);
+  assert.equal(sent.some((m) => m.toolResponse?.functionResponses?.[0]?.id === "fc_1"), true);
+
+  session.close();
+  assert.equal(session.isOpen(), false);
+
+  // Validate ws:// blocked on cloud live_websocket
+  assert.throws(
+    () => validateBaseUrl("live_websocket", "ws://insecure.example/ws"),
+    /WSS/i,
+  );
+  // Validate key redaction
+  const { redactStreamError } = require("../src/omnitask/motor/llm/live-stream");
+  assert.equal(
+    redactStreamError("Failed with live-secret-key-4242 and ?key=abc123", "live-secret-key-4242").includes(
+      "live-secret-key-4242",
+    ),
+    false,
+  );
+});

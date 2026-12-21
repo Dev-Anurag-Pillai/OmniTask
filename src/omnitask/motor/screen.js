@@ -1,9 +1,25 @@
 const { controlMap } = require("../../../app/controls/map");
 
+const { createLiveScreen } = require("./live-screen");
+
+function withTimeout(promise, ms, fallback = null) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 function createScreenAdapter({
   electron,
   access,
   apps,
+  liveScreen: injectedLiveScreen,
   patchMatcher,
   ocrReader,
   defaultBounds = () => ({ x: 0, y: 0, width: 1920, height: 1080 }),
@@ -69,78 +85,121 @@ function createScreenAdapter({
     }
   }
 
+  async function captureViaDesktopCapturer({ mode = "display", windowId, maxWidth = 1280, quality = 72, cropBox } = {}) {
+    if (!electron?.desktopCapturer) return { image: "" };
+    const physicalBounds = getPhysicalBounds();
+    const logicalBounds = electron?.screen ? electron.screen.getPrimaryDisplay().bounds : physicalBounds;
+    const aspect = logicalBounds.height / Math.max(1, logicalBounds.width);
+    const sources = await electron.desktopCapturer.getSources({
+      types: mode === "window" ? ["window", "screen"] : ["screen"],
+      thumbnailSize: {
+        width: Math.min(maxWidth, physicalBounds.width),
+        height: Math.min(Math.round(maxWidth * aspect), physicalBounds.height),
+      },
+      fetchWindowIcons: false,
+    });
+
+    let source = sources[0];
+    if (mode === "window" && windowId) {
+      const match = sources.find((s) => s.id === windowId || s.name === windowId);
+      if (match) source = match;
+    }
+    if (!source?.thumbnail || source.thumbnail.isEmpty()) return { image: "" };
+    let img = source.thumbnail;
+    if (cropBox) {
+      const size = img.getSize();
+      const cx = Math.max(0, Math.floor((cropBox.x * size.width) / 1000));
+      const cy = Math.max(0, Math.floor((cropBox.y * size.height) / 1000));
+      const cw = Math.max(1, Math.min(size.width - cx, Math.floor((cropBox.w * size.width) / 1000)));
+      const ch = Math.max(1, Math.min(size.height - cy, Math.floor((cropBox.h * size.height) / 1000)));
+      img = img.crop({ x: cx, y: cy, width: cw, height: ch });
+    }
+    const jpeg = img.toJPEG(quality);
+    return { image: `data:image/jpeg;base64,${jpeg.toString("base64")}` };
+  }
+
+  function diffFrames(beforeDataUrl, afterDataUrl, area) {
+    if (!beforeDataUrl || !afterDataUrl) return false;
+    if (beforeDataUrl === afterDataUrl) return true;
+    if (typeof patchMatcher === "function") {
+      return patchMatcher(beforeDataUrl, afterDataUrl, { action: "wait" }, area);
+    }
+    return defaultPatchCompare(beforeDataUrl, afterDataUrl, area);
+  }
+
+  const liveScreen =
+    injectedLiveScreen ||
+    createLiveScreen({
+      electron,
+      fallbackGrab: ({ maxWidth, quality, cropBox } = {}) =>
+        captureViaDesktopCapturer({
+          mode: "display",
+          maxWidth: maxWidth || 1280,
+          quality: quality != null ? Math.round(quality * 100) : 72,
+          cropBox,
+        }),
+      diffFrames,
+    });
+
   async function captureScreen(options = {}) {
+    const t0 = Date.now();
     const mode = options.mode || "display";
     const includeControls = options.includeControls !== false;
-    const activeWindow = apps ? await apps.getActiveWindow().catch(() => null) : null;
-
+    const controlsTimeoutMs = Number.isFinite(options.controlsTimeoutMs) ? options.controlsTimeoutMs : 450;
     const physicalBounds = getPhysicalBounds();
-    let logicalBounds = defaultBounds();
-    let scaleFactor = 1;
-    let image = "";
+    const scaleFactor = electron?.screen ? electron.screen.getPrimaryDisplay().scaleFactor || 1 : 1;
 
-    if (electron?.screen) {
-      const display = electron.screen.getPrimaryDisplay();
-      logicalBounds = display.bounds;
-      scaleFactor = display.scaleFactor || 1;
-    } else {
-      logicalBounds = physicalBounds;
-    }
+    // Run live DXGI frame grab, active window lookup, and bounded UIA snapshot in parallel.
+    const imagePromise =
+      mode === "window" && options.windowId
+        ? captureViaDesktopCapturer({
+            mode: "window",
+            windowId: options.windowId,
+            maxWidth: options.maxWidth || 1280,
+            quality: 72,
+            cropBox: options.cropBox,
+          }).then((r) => ({ ...r, mode: "capturer-window" }))
+        : liveScreen.grabFrame({
+            maxWidth: options.maxWidth || 1280,
+            quality: options.quality ?? 0.72,
+            cropBox: options.cropBox,
+          });
 
-    if (electron?.desktopCapturer) {
-      const maxWidth = options.maxWidth || 1440;
-      const aspect = logicalBounds.height / Math.max(1, logicalBounds.width);
-      const sources = await electron.desktopCapturer.getSources({
-        types: mode === "window" ? ["window", "screen"] : ["screen"],
-        thumbnailSize: {
-          width: Math.min(maxWidth, physicalBounds.width),
-          height: Math.min(Math.round(maxWidth * aspect), physicalBounds.height),
-        },
-        fetchWindowIcons: false,
-      });
+    const activeWindowPromise = apps ? apps.getActiveWindow().catch(() => null) : Promise.resolve(null);
 
-      let source = sources[0];
-      if (mode === "window" && options.windowId) {
-        const match = sources.find((s) => s.id === options.windowId || s.name === options.windowId);
-        if (match) source = match;
-      }
-      if (source?.thumbnail && !source.thumbnail.isEmpty()) {
-        let img = source.thumbnail;
-        if (options.cropBox) {
-          const size = img.getSize();
-          const cx = Math.max(0, Math.floor((options.cropBox.x * size.width) / 1000));
-          const cy = Math.max(0, Math.floor((options.cropBox.y * size.height) / 1000));
-          const cw = Math.max(1, Math.min(size.width - cx, Math.floor((options.cropBox.w * size.width) / 1000)));
-          const ch = Math.max(1, Math.min(size.height - cy, Math.floor((options.cropBox.h * size.height) / 1000)));
-          img = img.crop({ x: cx, y: cy, width: cw, height: ch });
-        }
-        const jpeg = img.toJPEG(78);
-        image = `data:image/jpeg;base64,${jpeg.toString("base64")}`;
-      }
-    }
+    const snapshotPromise =
+      includeControls && access?.run
+        ? withTimeout(
+            access.run("snapshot", { named: !!options.includeEditControls }).catch(() => null),
+            controlsTimeoutMs,
+            null,
+          )
+        : Promise.resolve(null);
 
+    const [frameRes, activeWindow, snapshot] = await Promise.all([
+      imagePromise,
+      activeWindowPromise,
+      snapshotPromise,
+    ]);
+
+    const image = frameRes?.image || "";
     let controls = [];
-    if (includeControls && access?.run) {
-      const snapshot = await access.run("snapshot", {
-        named: !!options.includeEditControls,
-      });
-      if (snapshot) {
-        // Use physical bounds because Windows UIA coordinates are PER_MONITOR_AWARE_V2 pixels.
-        controls = controlMap(snapshot, physicalBounds, !!options.includeEditControls).map(
-          (item, index) => ({
-            id: item.target?.control?.id || `ctrl_${index}`,
-            role: item.role,
-            name: item.label || item.name || "",
-            x: item.x,
-            y: item.y,
-            width: item.w || 0,
-            height: item.h || 0,
-            ...(item.target?.control?.state != null
-              ? { state: item.target.control.state }
-              : {}),
-          }),
-        );
-      }
+    if (snapshot) {
+      // Use physical bounds because Windows UIA coordinates are PER_MONITOR_AWARE_V2 pixels.
+      controls = controlMap(snapshot, physicalBounds, !!options.includeEditControls).map(
+        (item, index) => ({
+          id: item.target?.control?.id || `ctrl_${index}`,
+          role: item.role,
+          name: item.label || item.name || "",
+          x: item.x,
+          y: item.y,
+          width: item.w || 0,
+          height: item.h || 0,
+          ...(item.target?.control?.state != null
+            ? { state: item.target.control.state }
+            : {}),
+        }),
+      );
     }
 
     let badges;
@@ -164,19 +223,60 @@ function createScreenAdapter({
       scaleFactor,
       activeWindow,
       controls,
+      captureMode: frameRes?.mode || "mock",
+      captureMs: Math.round((frameRes?.grabMs ?? Date.now() - t0) * 10) / 10,
       ...(badges ? { badges } : {}),
       ...(ocrText !== undefined ? { ocrText } : {}),
       timestamp: Date.now(),
     };
   }
 
-  function diffFrames(beforeDataUrl, afterDataUrl, area) {
-    if (!beforeDataUrl || !afterDataUrl) return false;
-    if (beforeDataUrl === afterDataUrl) return true;
-    if (typeof patchMatcher === "function") {
-      return patchMatcher(beforeDataUrl, afterDataUrl, { action: "wait" }, area);
+  async function waitForFrameChange(beforeFrame, options = {}) {
+    const t0 = Date.now();
+    const res = await liveScreen.waitForChange(beforeFrame, {
+      ...options,
+      getActiveWindow: apps ? () => apps.getActiveWindow() : undefined,
+    });
+    const physicalBounds = getPhysicalBounds();
+    const scaleFactor = electron?.screen ? electron.screen.getPrimaryDisplay().scaleFactor || 1 : 1;
+    const includeControls = options.includeControls !== false;
+    const controlsTimeoutMs = Number.isFinite(options.controlsTimeoutMs) ? options.controlsTimeoutMs : 350;
+
+    const [activeWindow, snapshot] = await Promise.all([
+      apps ? apps.getActiveWindow().catch(() => null) : Promise.resolve(null),
+      includeControls && access?.run
+        ? withTimeout(access.run("snapshot", { named: false }).catch(() => null), controlsTimeoutMs, null)
+        : Promise.resolve(null),
+    ]);
+
+    let controls = [];
+    if (snapshot) {
+      controls = controlMap(snapshot, physicalBounds, false).map((item, index) => ({
+        id: item.target?.control?.id || `ctrl_${index}`,
+        role: item.role,
+        name: item.label || item.name || "",
+        x: item.x,
+        y: item.y,
+        width: item.w || 0,
+        height: item.h || 0,
+        ...(item.target?.control?.state != null ? { state: item.target.control.state } : {}),
+      }));
     }
-    return defaultPatchCompare(beforeDataUrl, afterDataUrl, area);
+
+    return {
+      changed: res.changed,
+      waitedMs: res.waitedMs,
+      frame: {
+        image: res.frame?.image || "",
+        bounds: physicalBounds,
+        scaleFactor,
+        activeWindow,
+        controls,
+        captureMode: res.frame?.mode || "mock",
+        captureMs: Math.round((res.frame?.grabMs ?? Date.now() - t0) * 10) / 10,
+        timestamp: Date.now(),
+      },
+    };
   }
 
   async function probeControlAt(point) {
@@ -200,7 +300,14 @@ function createScreenAdapter({
     }
   }
 
-  return { captureScreen, diffFrames, probeControlAt, getPhysicalBounds };
+  return {
+    captureScreen,
+    waitForFrameChange,
+    diffFrames,
+    probeControlAt,
+    getPhysicalBounds,
+    liveScreen,
+  };
 }
 
 module.exports = { createScreenAdapter };

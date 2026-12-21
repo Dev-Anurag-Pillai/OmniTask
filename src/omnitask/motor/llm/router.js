@@ -5,6 +5,7 @@ const {
   validateBaseUrl,
   isLocalModelName,
 } = require("./protocols");
+const { createLiveStreamSession } = require("./live-stream");
 
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
@@ -307,11 +308,36 @@ function toChatCompletionsPayload(req) {
   return payload;
 }
 
-function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = delay } = {}) {
+function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = delay, WebSocketImpl } = {}) {
+  function openLiveStream(options = {}) {
+    const merged = { ...defaultConfig(), ...options };
+    return createLiveStreamSession({
+      wsUrl: options.wsUrl || merged.baseUrl,
+      apiKey: merged.apiKey,
+      model: merged.model,
+      systemInstruction: options.systemInstruction,
+      tools: options.tools,
+      temperature: options.temperature,
+      onSetup: options.onSetup,
+      onText: options.onText,
+      onTurnComplete: options.onTurnComplete,
+      onToolCall: options.onToolCall,
+      onToolCallCancel: options.onToolCallCancel,
+      onError: options.onError,
+      onClose: options.onClose,
+      signal: options.signal,
+      WebSocketImpl,
+    });
+  }
+
   async function listModels(config = {}) {
     const merged = { ...defaultConfig(), ...config };
     const proto = getProtocol(merged.protocol);
     if (!proto) throw Error(`Unsupported protocol: ${merged.protocol}`);
+    if (proto.id === "live_websocket") {
+      validateBaseUrl(proto.id, merged.baseUrl);
+      return [];
+    }
     const baseUrl = validateBaseUrl(proto.id, merged.baseUrl);
     const signal = combineSignal(merged.signal, 10000);
 
@@ -427,6 +453,74 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
     };
 
     try {
+      if (proto.id === "live_websocket") {
+        const systemParts = [];
+        let userText = "";
+        let imageDataUrl = "";
+        for (const msg of merged.messages || []) {
+          if (msg.role === "system") {
+            systemParts.push(typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content));
+          } else if (Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              if (part.type === "text" && part.text) userText += (userText ? "\n" : "") + part.text;
+              else if (part.type === "image_url" && part.image_url?.url) imageDataUrl = part.image_url.url;
+            }
+          } else if (msg.content != null) {
+            userText += (userText ? "\n" : "") + String(msg.content);
+          }
+        }
+        let collected = "";
+        const timeoutMs = merged.timeoutMs || 30000;
+        let session = null;
+        return await new Promise((resolve, reject) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            session?.close("timeout");
+            reject(Error(`Live WebSocket response timed out after ${Math.round(timeoutMs / 1000)}s.`));
+          }, timeoutMs);
+          timer.unref?.();
+          const doneOk = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            session?.close("complete");
+            resolve({ text: collected, toolCalls: [], raw: null, usage: {} });
+          };
+          const doneErr = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            session?.close("error");
+            reject(err);
+          };
+          try {
+            session = openLiveStream({
+              ...merged,
+              wsUrl: baseUrl,
+              systemInstruction: systemParts.join("\n\n"),
+              onText: (chunk) => {
+                collected += chunk;
+              },
+              onTurnComplete: doneOk,
+              onError: doneErr,
+              onClose: () => {
+                if (collected) doneOk();
+              },
+            });
+            session
+              .connect({ timeoutMs: Math.min(12000, timeoutMs) })
+              .then(() => {
+                session.sendText(userText || "Ready.", { turnComplete: true, imageDataUrl });
+              })
+              .catch(doneErr);
+          } catch (err) {
+            doneErr(err);
+          }
+        });
+      }
+
       if (proto.id === "ollama") {
         const res = await fetchWithRetry(
           request,
@@ -615,6 +709,36 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
 
   async function testConnection(config = {}) {
     try {
+      const merged = { ...defaultConfig(), ...config };
+      if (merged.protocol === "live_websocket") {
+        validateBaseUrl("live_websocket", merged.baseUrl);
+        if (!String(merged.model || "").trim()) {
+          return {
+            ok: false,
+            message: "Enter a live-streaming model ID before testing the WebSocket endpoint.",
+            models: [],
+          };
+        }
+        if (!String(merged.apiKey || "").trim()) {
+          return {
+            ok: false,
+            message: "Enter an API key for Cloud API — Live Stream Protocol (WebSocket).",
+            models: [],
+          };
+        }
+        const session = openLiveStream({ ...merged, wsUrl: merged.baseUrl });
+        try {
+          const info = await session.connect({ timeoutMs: 10000 });
+          return {
+            ok: true,
+            message: `Live WebSocket connected in ${info.connectMs}ms (${info.model}).`,
+            models: [],
+          };
+        } finally {
+          session.close("test complete");
+        }
+      }
+
       const models = await listModels(config);
       const selectedModel = String(config.model || "").trim();
       if (selectedModel && models.length && !models.includes(selectedModel)) {
@@ -664,7 +788,7 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
     }
   }
 
-  return { listProtocols, listModels, testConnection, complete };
+  return { listProtocols, listModels, testConnection, complete, openLiveStream };
 }
 
 module.exports = {
