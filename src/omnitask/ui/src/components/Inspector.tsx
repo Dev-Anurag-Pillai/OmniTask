@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
 import type {
   JobDetailPayload,
   JobRecord,
   PriorityLevel,
   ScheduleType,
+  SkillStage,
 } from "../types";
 
 type InspectorTab = "playbook" | "memory" | "rules" | "schedule";
@@ -42,7 +43,12 @@ export function Inspector({
 }: InspectorProps) {
   const [tab, setTab] = useState<InspectorTab>("playbook");
   const [goal, setGoal] = useState(detail.job.playbook.goal);
+  const [context, setContext] = useState(detail.job.playbook.context);
   const [errorPolicy, setErrorPolicy] = useState(detail.job.playbook.errorPolicy);
+  const [stages, setStages] = useState<SkillStage[]>(detail.job.playbook.stages || []);
+  const [maxSteps, setMaxSteps] = useState<number>(detail.job.maxSteps || 25);
+  const [editingStageId, setEditingStageId] = useState<string | null>(null);
+  const [saveNote, setSaveNote] = useState("");
   const [newSituation, setNewSituation] = useState("");
   const [newBehavior, setNewBehavior] = useState("");
   const [schType, setSchType] = useState<ScheduleType>("cron");
@@ -54,10 +60,65 @@ export function Inspector({
 
   useEffect(() => {
     setGoal(detail.job.playbook.goal);
+    setContext(detail.job.playbook.context || "");
     setErrorPolicy(detail.job.playbook.errorPolicy);
-  }, [detail.job.id, detail.job.playbook.goal, detail.job.playbook.errorPolicy]);
+    setStages(detail.job.playbook.stages || []);
+    setMaxSteps(detail.job.maxSteps || 25);
+    setSaveNote("");
+  }, [detail.job.id, detail.job.updatedAt]);
 
   const memoryEntries = Object.entries(detail.workingMemory?.entries || {});
+
+  function updateStage(id: string, patch: Partial<SkillStage>) {
+    setStages((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+  }
+
+  function moveStage(index: number, dir: -1 | 1) {
+    const nextIdx = index + dir;
+    if (nextIdx < 0 || nextIdx >= stages.length) return;
+    setStages((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  }
+
+  function addStage() {
+    const id = `stg_${Date.now()}`;
+    setStages((prev) => [
+      ...prev,
+      {
+        id,
+        title: `Stage ${prev.length + 1}`,
+        intent: "",
+        guidance: "",
+        verifyCondition: "Confirm expected visual or file state before moving on.",
+        parameters: [],
+      },
+    ]);
+    setEditingStageId(id);
+  }
+
+  function removeStage(id: string) {
+    setStages((prev) => prev.filter((s) => s.id !== id));
+    if (editingStageId === id) setEditingStageId(null);
+  }
+
+  async function savePlaybookChanges() {
+    await onSavePlaybook({
+      maxSteps: Math.max(1, Math.min(200, Number(maxSteps) || 25)),
+      playbook: {
+        ...detail.job.playbook,
+        goal,
+        context,
+        errorPolicy,
+        stages,
+      },
+    });
+    setSaveNote("Saved.");
+    setTimeout(() => setSaveNote(""), 2000);
+  }
 
   async function submitSchedule() {
     let config: Record<string, unknown> = {};
@@ -114,10 +175,21 @@ export function Inspector({
               <label>Goal</label>
               <textarea
                 className="input"
-                rows={3}
+                rows={2}
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
                 placeholder="Describe the end goal…"
+              />
+            </div>
+
+            <div className="field">
+              <label>Context / Apps</label>
+              <input
+                className="input"
+                type="text"
+                value={context}
+                onChange={(e) => setContext(e.target.value)}
+                placeholder="Folders, browser tabs, apps…"
               />
             </div>
 
@@ -131,42 +203,152 @@ export function Inspector({
               />
             </div>
 
-            <label className="switch-row small muted">
-              <span>Allow OS utilities (clipboard / files)</span>
+            <div className="row-between">
+              <label className="switch-row small muted" style={{ flex: 1 }}>
+                <span>Allow OS file/clipboard tools</span>
+                <input
+                  type="checkbox"
+                  checked={detail.job.allowOsUtilities}
+                  onChange={(e) => onSavePlaybook({ allowOsUtilities: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="field">
+              <label>Max steps per run (1–200)</label>
               <input
-                type="checkbox"
-                checked={detail.job.allowOsUtilities}
-                onChange={(e) => onSavePlaybook({ allowOsUtilities: e.target.checked })}
+                className="input"
+                type="number"
+                min={1}
+                max={200}
+                value={maxSteps}
+                onChange={(e) => setMaxSteps(Number(e.target.value))}
               />
-            </label>
+            </div>
 
-            <button
-              className="btn btn-primary btn-sm"
-              onClick={() =>
-                onSavePlaybook({
-                  playbook: { ...detail.job.playbook, goal, errorPolicy },
-                })
-              }
-            >
-              Save playbook
-            </button>
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 6 }}>
-              <span className="small muted" style={{ fontWeight: 600 }}>
-                Stages ({detail.job.playbook.stages.length})
-              </span>
-              {detail.job.playbook.stages.length === 0 ? (
-                <div className="small dim">No stages yet. Teach via chat or Watch & Learn.</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+              <div className="row-between">
+                <span className="small muted" style={{ fontWeight: 600 }}>
+                  Stages ({stages.length})
+                </span>
+                <button className="btn btn-sm btn-ghost" onClick={addStage}>
+                  <Plus size={13} /> Add stage
+                </button>
+              </div>
+              {stages.length === 0 ? (
+                <div className="small dim">No stages yet. Teach via chat, Watch & Learn, or add manually.</div>
               ) : (
-                detail.job.playbook.stages.map((s, i) => (
-                  <div key={s.id} className="list-item">
-                    <div style={{ fontWeight: 550, fontSize: 12.5 }}>
-                      {i + 1}. {s.title}
+                stages.map((s, i) => {
+                  const open = editingStageId === s.id;
+                  return (
+                    <div key={s.id} className="list-item" style={{ gap: 8 }}>
+                      <div className="row-between">
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: 0, height: "auto", flex: 1, justifyContent: "flex-start" }}
+                          onClick={() => setEditingStageId(open ? null : s.id)}
+                        >
+                          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {i + 1}. {s.title}
+                          </span>
+                        </button>
+                        <div className="row" style={{ gap: 2 }}>
+                          <button
+                            className="icon-btn icon-btn-sm"
+                            title="Move up"
+                            disabled={i === 0}
+                            onClick={() => moveStage(i, -1)}
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            className="icon-btn icon-btn-sm"
+                            title="Move down"
+                            disabled={i === stages.length - 1}
+                            onClick={() => moveStage(i, 1)}
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                          <button
+                            className="icon-btn icon-btn-sm"
+                            title="Delete stage"
+                            onClick={() => removeStage(s.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {!open && s.intent && <div className="small dim">{s.intent}</div>}
+
+                      {open && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                          <div className="field">
+                            <label>Title</label>
+                            <input
+                              className="input"
+                              type="text"
+                              value={s.title}
+                              onChange={(e) => updateStage(s.id, { title: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Intent (why)</label>
+                            <textarea
+                              className="input"
+                              rows={2}
+                              value={s.intent}
+                              onChange={(e) => updateStage(s.id, { intent: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Guidance (how)</label>
+                            <textarea
+                              className="input"
+                              rows={2}
+                              value={s.guidance}
+                              onChange={(e) => updateStage(s.id, { guidance: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Verify condition</label>
+                            <input
+                              className="input"
+                              type="text"
+                              value={s.verifyCondition}
+                              onChange={(e) => updateStage(s.id, { verifyCondition: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label>Parameters (comma-separated)</label>
+                            <input
+                              className="input"
+                              type="text"
+                              value={(s.parameters || []).join(", ")}
+                              onChange={(e) =>
+                                updateStage(s.id, {
+                                  parameters: e.target.value
+                                    .split(",")
+                                    .map((p) => p.trim())
+                                    .filter(Boolean),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="small dim">{s.intent}</div>
-                  </div>
-                ))
+                  );
+                })
               )}
+            </div>
+
+            <div className="row" style={{ marginTop: 4 }}>
+              <button className="btn btn-primary btn-sm" onClick={savePlaybookChanges}>
+                Save playbook
+              </button>
+              {saveNote && <span className="small dim">{saveNote}</span>}
             </div>
           </>
         )}
@@ -200,7 +382,7 @@ export function Inspector({
                 className="input"
                 value={newSituation}
                 onChange={(e) => setNewSituation(e.target.value)}
-                placeholder="A popup or timeout appears…"
+                placeholder="A popup or missing field appears…"
               />
             </div>
             <div className="field">
@@ -210,7 +392,7 @@ export function Inspector({
                 className="input"
                 value={newBehavior}
                 onChange={(e) => setNewBehavior(e.target.value)}
-                placeholder="Dismiss it and retry…"
+                placeholder="Move file to trouble_facing and log reason…"
               />
             </div>
             <button

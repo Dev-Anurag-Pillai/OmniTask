@@ -136,3 +136,130 @@ test("Coached incident rule is automatically injected into subsequent run prompt
   assert.equal(seenRules[0].behavior, "Press Escape then wait 1 second");
   db.close();
 });
+
+test("All 4 modes work properly: Guide highlights & stops in 1 step, Dry-Run simulates without OS input, Supervised confirms high-risk ops, Autonomous executes file loop", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+
+  // 1. GUIDE mode — highlights target and keeps overlay visible (does NOT immediately clear!)
+  const guideJob = memory.createJob({ name: "Guide Check", autonomyMode: "guide" });
+  const highlights = [];
+  let clearsAfterHighlight = 0;
+  const guideMotor = createOmniMotor({ wait: async () => {} });
+  guideMotor.captureScreen = async () => ({ image: "", activeWindow: { title: "Demo" }, controls: [] });
+  guideMotor.pointer.highlight = (mark) => highlights.push(mark);
+  guideMotor.pointer.clearMarks = () => {
+    if (highlights.length > 0) clearsAfterHighlight++;
+  };
+  const guideRuntime = createAutonomousRuntime({ motor: guideMotor, memory, wait: async () => {} });
+  const gRes = await guideRuntime.runJob({
+    jobId: guideJob.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async () => ({
+        observation: "Button visible",
+        reasoning: "Click Export",
+        action: { type: "click", x: 500, y: 400, targetLabel: "Export" },
+      }),
+    },
+  });
+  assert.equal(gRes.run.status, "completed");
+  assert.equal(gRes.steps.length, 1);
+  assert.equal(gRes.steps[0].verifyStatus, "guided");
+  assert.equal(highlights.length, 1);
+  assert.equal(clearsAfterHighlight, 0, "Guide highlight must remain visible instead of clearing immediately");
+
+  // 2. DRY-RUN mode — completes playbook stages offline with ZERO OS actions
+  const dryJob = memory.createJob({
+    name: "Dry Run Check",
+    autonomyMode: "dry_run",
+    playbook: {
+      goal: "Test plan",
+      context: "",
+      stages: [
+        { id: "s1", title: "Open folder", intent: "List files", guidance: "", verifyCondition: "", parameters: [] },
+        { id: "s2", title: "Move done", intent: "Archive", guidance: "", verifyCondition: "", parameters: [] },
+      ],
+      adaptabilityNotes: [],
+      errorPolicy: "",
+    },
+  });
+  const dryRes = await guideRuntime.runJob({ jobId: dryJob.id });
+  assert.equal(dryRes.run.status, "completed");
+  assert.ok(dryRes.steps.every((s) => s.verifyStatus === "simulated"));
+
+  // 3. SUPERVISED mode — pauses on high-risk fs_move and stops cleanly when denied
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ot-modes-"));
+  const srcFile = path.join(tmpRoot, "item.txt");
+  fs.writeFileSync(srcFile, "alpha", "utf8");
+  const destDir = path.join(tmpRoot, "trouble_facing");
+
+  const supJob = memory.createJob({ name: "Supervised File Check", autonomyMode: "supervised", allowOsUtilities: true });
+  let confirmCalls = 0;
+  const supMotor = createOmniMotor({
+    wait: async () => {},
+    confirmHandler: async () => {
+      confirmCalls++;
+      return false; // Deny!
+    },
+  });
+  supMotor.captureScreen = async () => ({ image: "", activeWindow: { title: "Demo" }, controls: [] });
+  const supRuntime = createAutonomousRuntime({ motor: supMotor, memory, wait: async () => {} });
+  const sRes = await supRuntime.runJob({
+    jobId: supJob.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async () => ({
+        observation: "Missing field",
+        reasoning: "Move to trouble_facing",
+        action: { type: "fs_move", from: srcFile, to: destDir },
+      }),
+    },
+  });
+  assert.equal(confirmCalls, 1);
+  assert.equal(sRes.run.status, "stopped");
+  assert.equal(fs.existsSync(srcFile), true, "Denied fs_move must not touch the file");
+
+  // 4. AUTONOMOUS mode — executes fs_mkdir + fs_move + fs_append_text cleanly without prompting
+  const autoJob = memory.createJob({ name: "Autonomous File Loop", autonomyMode: "autonomous", allowOsUtilities: true });
+  const autoRuntime = createAutonomousRuntime({ motor: supMotor, memory, wait: async () => {} });
+  const aRes = await autoRuntime.runJob({
+    jobId: autoJob.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async ({ stepIndex }) => {
+        if (stepIndex === 0) {
+          return {
+            observation: "File missing metadata",
+            reasoning: "Move file to trouble_facing folder",
+            action: { type: "fs_move", from: srcFile, to: path.join(destDir, "item.txt") },
+          };
+        }
+        if (stepIndex === 1) {
+          return {
+            observation: "File moved",
+            reasoning: "Append trouble log note",
+            action: { type: "fs_append_text", path: path.join(destDir, "troubles.txt"), text: "item.txt: missing ID\n" },
+          };
+        }
+        return {
+          observation: "Logged",
+          reasoning: "Done",
+          action: { type: "done", summary: "Processed and logged trouble." },
+        };
+      },
+    },
+  });
+  assert.equal(aRes.run.status, "completed");
+  assert.equal(fs.existsSync(path.join(destDir, "item.txt")), true);
+  assert.match(fs.readFileSync(path.join(destDir, "troubles.txt"), "utf8"), /missing ID/);
+
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  db.close();
+});

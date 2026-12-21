@@ -61,6 +61,7 @@ public static class InputTap {
     });
     watcher.IsBackground = true;
     watcher.Start();
+    emit("{\"type\":\"ready\"}");
     Application.Run();
     if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook);
     if (keyHook != IntPtr.Zero) UnhookWindowsHookEx(keyHook);
@@ -82,7 +83,11 @@ public static class InputTap {
   static IntPtr KeyCallback(int nCode, IntPtr wParam, IntPtr lParam) {
     if (nCode >= 0 && (wParam.ToInt32() == 0x0100 || wParam.ToInt32() == 0x0104)) {
       var info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-      emit("{\"type\":\"key\",\"vk\":" + info.vkCode + "}");
+      if (info.vkCode == 27) {
+        emit("{\"type\":\"escape\"}");
+      } else {
+        emit("{\"type\":\"key\",\"vk\":" + info.vkCode + "}");
+      }
     }
     return CallNextHookEx(keyHook, nCode, wParam, lParam);
   }
@@ -103,17 +108,19 @@ function startWin32InputHook(onEvent) {
       windowsHide: true,
     },
   );
+  let stopped = false;
   child.stderr.on("data", (chunk) => {
     const text = chunk.toString("utf8").trim();
-    if (text) console.error("[OmniTask Recorder]", text.slice(0, 300));
+    if (text && !stopped) console.error("[OmniTask Recorder]", text.slice(0, 300));
   });
   let buf = "";
   child.stdout.on("data", (chunk) => {
+    if (stopped) return;
     buf += chunk.toString("utf8");
     const lines = buf.split(/\r?\n/);
     buf = lines.pop() || "";
     for (const line of lines) {
-      if (!line.trim()) continue;
+      if (!line.trim() || stopped) continue;
       try {
         onEvent(JSON.parse(line));
       } catch {
@@ -123,6 +130,8 @@ function startWin32InputHook(onEvent) {
   });
   return {
     stop() {
+      if (stopped) return;
+      stopped = true;
       try {
         child.stdin?.write("stop\n");
         child.stdin?.end();
@@ -130,8 +139,12 @@ function startWin32InputHook(onEvent) {
         // Ignore if already exited.
       }
       setTimeout(() => {
-        if (!child.killed) child.kill();
-      }, 400).unref?.();
+        try {
+          if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+        } catch {
+          // Ignore already exited.
+        }
+      }, 150).unref?.();
     },
   };
 }

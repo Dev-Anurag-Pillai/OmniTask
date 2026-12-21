@@ -243,6 +243,7 @@ function initApp() {
   const recorder = createWatchRecorder({
     motor,
     memory,
+    getLlmConfig,
     onStatus: (status) => broadcast("omnitask:recorder", status),
   });
 
@@ -277,6 +278,24 @@ function initApp() {
       }
     },
   });
+
+  const attachLocalEscape = (win) => {
+    win?.webContents?.on("before-input-event", (_e, input) => {
+      if (input.type === "keyDown" && input.key === "Escape") {
+        if (recorder.isRecording()) {
+          recorder.stopAndCompile({ llmConfig: getLlmConfig() }).catch(() => {});
+        } else if (scheduler.arbiter.isBusy()) {
+          motor.safety.abort("Emergency stop triggered (Esc)");
+          sendOverlay("clear");
+          broadcast("omnitask:interrupt", { reason: "Emergency stop triggered (Esc)" });
+        } else {
+          sendOverlay("clear");
+        }
+      }
+    });
+  };
+  attachLocalEscape(omniBarWin);
+  attachLocalEscape(studioWin);
 
   if (!SMOKE_MODE) {
     const icon = nativeImage.createFromPath(path.join(ROOT_DIR, "assets", "tray.png")).resize({ width: 16, height: 16 });

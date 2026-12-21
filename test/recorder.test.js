@@ -88,3 +88,51 @@ test("Watch & Learn compiles synchronized input/window/narration into semantic i
   assert.equal(result.recording.status, "completed");
   db.close();
 });
+
+test("Watch & Learn exits recording immediately via Escape event or Eye toggle even if LLM is slow", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({ name: "Escape Exit Test" });
+
+  let emitHookEvent = null;
+  let hookStopCount = 0;
+  const statuses = [];
+  const motor = {
+    safety: { armEscape: () => {}, disarmEscape: () => {} },
+    llm: {
+      complete: async () => {
+        await new Promise((r) => setTimeout(r, 120));
+        return { text: "{}" };
+      },
+    },
+  };
+
+  const recorder = createWatchRecorder({
+    motor,
+    memory,
+    getLlmConfig: () => ({ protocol: "ollama", model: "slow-mock" }),
+    onStatus: (st) => statuses.push(st),
+    hookStarter: (cb) => {
+      emitHookEvent = cb;
+      return { stop: () => { hookStopCount++; } };
+    },
+  });
+
+  recorder.start(job.id);
+  assert.equal(recorder.isRecording(), true);
+
+  // Trigger Escape from hook — recording MUST detach synchronously (<5ms)
+  await emitHookEvent({ type: "escape" });
+  assert.equal(recorder.isRecording(), false, "Recorder must exit immediately on Escape");
+  assert.equal(hookStopCount, 1);
+  assert.ok(statuses.some((s) => s.recording === false && s.compiling === true));
+
+  // Wait for background compile to settle
+  await new Promise((r) => setTimeout(r, 180));
+  assert.equal(statuses.at(-1).recording, false);
+  assert.equal(statuses.at(-1).compiling, false);
+
+  // Double-stopping when already stopped must be safe (no throw)
+  assert.equal(await recorder.stopAndCompile({}), null);
+  db.close();
+});

@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 function createOsUtilities({ clipboard, safety, allowedRoots = [] } = {}) {
   function assertEnabled(job) {
     if (!job?.allowOsUtilities) {
-      throw Error("Fast-path OS utilities are disabled for this job. Enable them in Job Settings.");
+      throw Error("Fast-path OS utilities are disabled for this job. Enable them in Job Details -> Playbook.");
     }
   }
 
@@ -43,16 +43,55 @@ function createOsUtilities({ clipboard, safety, allowedRoots = [] } = {}) {
     }
     if (kind === "fs_list") {
       const dir = validatePath(action.path);
-      const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 200).map((e) => ({
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 500).map((e) => ({
         name: e.name,
         type: e.isDirectory() ? "dir" : "file",
+        path: path.join(dir, e.name),
       }));
       return { ok: true, result: entries };
     }
     if (kind === "fs_read_text") {
       const file = validatePath(action.path);
-      const data = fs.readFileSync(file, "utf8").slice(0, 20_000);
+      const data = fs.readFileSync(file, "utf8").slice(0, 40_000);
       return { ok: true, result: data };
+    }
+    if (kind === "fs_mkdir") {
+      const dir = validatePath(action.path);
+      fs.mkdirSync(dir, { recursive: true });
+      return { ok: true, result: `Directory ready: ${dir}` };
+    }
+    if (kind === "fs_write_text") {
+      const file = validatePath(action.path);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, String(action.text ?? ""), "utf8");
+      return { ok: true, result: `Wrote ${String(action.text ?? "").length} char(s) to ${path.basename(file)}.` };
+    }
+    if (kind === "fs_append_text") {
+      const file = validatePath(action.path);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.appendFileSync(file, String(action.text ?? ""), "utf8");
+      return { ok: true, result: `Appended to ${path.basename(file)}.` };
+    }
+    if (kind === "fs_move") {
+      const from = validatePath(action.from || action.path);
+      const rawTo = action.to;
+      if (!rawTo) throw Error("fs_move requires a destination 'to' path.");
+      let dest = validatePath(rawTo);
+      if (fs.existsSync(dest) && fs.statSync(dest).isDirectory()) {
+        dest = path.join(dest, path.basename(from));
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      try {
+        fs.renameSync(from, dest);
+      } catch (err) {
+        if (err.code === "EXDEV") {
+          fs.copyFileSync(from, dest);
+          fs.unlinkSync(from);
+        } else {
+          throw err;
+        }
+      }
+      return { ok: true, result: `Moved ${path.basename(from)} to ${dest}.` };
     }
     if (kind === "utility_exec") {
       const program = String(action.program || "").trim();

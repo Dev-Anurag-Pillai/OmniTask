@@ -10,20 +10,24 @@ function createSafetyController({
 
   function armEscape(handler) {
     escapeHandler = typeof handler === "function" ? handler : null;
-    if (escapeArmed) return;
-    escapeArmed = true;
     if (globalShortcut && typeof globalShortcut.register === "function") {
       try {
         if (!globalShortcut.isRegistered?.("Escape")) {
-          globalShortcut.register("Escape", () => {
+          const registered = globalShortcut.register("Escape", () => {
             abort("Emergency stop triggered (Esc)");
             escapeHandler?.("Emergency stop triggered (Esc)");
           });
+          escapeArmed = registered !== false;
+        } else {
+          escapeArmed = true;
         }
       } catch {
-        // Fallback when running outside Electron desktop session.
+        escapeArmed = true;
       }
+    } else {
+      escapeArmed = true;
     }
+    return escapeArmed;
   }
 
   function disarmEscape() {

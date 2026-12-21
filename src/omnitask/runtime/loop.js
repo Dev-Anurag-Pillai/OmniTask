@@ -12,6 +12,7 @@ Follow the job's Living Skill Playbook, obey ALL permanent WHEN -> DO rules, and
 You can interact via:
 - Real desktop GUI input: click/double_click/right_click/drag/scroll (0-1000 screen coordinates), type (text), press (keyboard shortcut or single key like "meta", "meta+i", "ctrl+l", "enter", "escape").
 - Window & app actions: focus_window (title substring), launch_app (OS alias like "settings", "calculator", "notes", "files", URI like "ms-settings:", or executable path like "notepad.exe").
+- Optional OS file/clipboard utilities (ONLY when OS UTILITIES ALLOWED is "yes"): clipboard_read, clipboard_write, fs_list (path), fs_read_text (path), fs_mkdir (path), fs_write_text (path, text), fs_append_text (path, text), fs_move (from, to), utility_exec (program, args).
 - When an action opens an app or navigates, verify the active window/screen updated on the next step before finishing with type "done".
 
 Respond ONLY with valid JSON:
@@ -23,7 +24,7 @@ Respond ONLY with valid JSON:
     { "op": "set"|"append"|"delete", "key": "dynamic_key", "value": any }
   ],
   "action": {
-    "type": "click"|"double_click"|"right_click"|"drag"|"scroll"|"type"|"press"|"launch_app"|"focus_window"|"wait"|"clipboard_read"|"clipboard_write"|"fs_list"|"fs_read_text"|"utility_exec"|"done"|"incident",
+    "type": "click"|"double_click"|"right_click"|"drag"|"scroll"|"type"|"press"|"launch_app"|"focus_window"|"wait"|"clipboard_read"|"clipboard_write"|"fs_list"|"fs_read_text"|"fs_mkdir"|"fs_write_text"|"fs_append_text"|"fs_move"|"utility_exec"|"done"|"incident",
     "x": 0-1000,
     "y": 0-1000,
     "toX": 0-1000,
@@ -32,6 +33,8 @@ Respond ONLY with valid JSON:
     "text": "text or chord or app target",
     "targetLabel": "semantic description of target",
     "path": "optional path for allowed fs_* utility",
+    "from": "source path for fs_move",
+    "to": "destination path for fs_move",
     "program": "optional executable for allowed utility_exec",
     "args": ["optional args"],
     "sensitive": false,
@@ -49,18 +52,26 @@ function applyMemoryOps(memory, runId, jobId, ops) {
   }
 }
 
-function buildStepPrompt({ job, rules, memoryEntries, history, frame, recoveryHint }) {
+function buildStepPrompt({ job, rules, memoryEntries, history, frame, recoveryHint, autonomyMode }) {
   const controlsPreview = (frame.controls || [])
     .slice(0, 48)
     .map((c, i) => `[${i + 1}] ${c.role} "${c.name}" @ (${Math.round(c.x)}, ${Math.round(c.y)})`)
     .join("\n");
 
+  const modeNote =
+    autonomyMode === "dry_run"
+      ? "AUTONOMY MODE: DRY-RUN. Do NOT expect the screen to change between steps. Simulate the next logical unsimulated playbook action, and once all playbook stages have been simulated, call action.type='done' with a concise summary of the simulated plan."
+      : autonomyMode === "guide"
+        ? "AUTONOMY MODE: GUIDE. Recommend the single best next visible step for the human user to perform, providing exact x/y (0-1000) coordinates if pointing at a control."
+        : `AUTONOMY MODE: ${String(autonomyMode || "supervised").toUpperCase()}.`;
+
   return [
+    modeNote,
     `JOB: ${job.name}`,
     `PLAYBOOK:\n${JSON.stringify(job.playbook, null, 2)}`,
     `PERMANENT LEARNED RULES (ALWAYS OBEY):\n${rules.map((r, i) => `${i + 1}. WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)"}`,
     `WORKING MEMORY:\n${JSON.stringify(memoryEntries, null, 2)}`,
-    `RECENT STEPS:\n${history.slice(-6).map((h) => `#${h.stepIndex + 1} [${h.verifyStatus}] ${h.action?.type}: ${h.thinkReason} (${h.verifyDetail})`).join("\n") || "(first step)"}`,
+    `RECENT STEPS:\n${history.slice(-8).map((h) => `#${h.stepIndex + 1} [${h.verifyStatus}] ${h.action?.type}: ${h.thinkReason} (${h.verifyDetail})`).join("\n") || "(first step)"}`,
     `ACTIVE WINDOW: ${frame.activeWindow?.title || "unknown"} (${frame.activeWindow?.processName || ""})`,
     `UI CONTROLS:\n${controlsPreview || "(none reported)"}`,
     recoveryHint ? `RECOVERY REQUIRED: ${recoveryHint}` : "",
@@ -134,7 +145,7 @@ function createAutonomousRuntime({
       const focused = await motor.apps.focusWindow(String(action.text || ""));
       return { ok: focused, detail: focused ? `Focused "${action.text}".` : `Window "${action.text}" not found.` };
     }
-    if (["clipboard_read", "clipboard_write", "fs_list", "fs_read_text", "utility_exec"].includes(type)) {
+    if (["clipboard_read", "clipboard_write", "fs_list", "fs_read_text", "fs_mkdir", "fs_write_text", "fs_append_text", "fs_move", "utility_exec"].includes(type)) {
       const res = await osUtils.runUtility(job, action, { autonomyMode });
       return { ok: res.ok, detail: JSON.stringify(res.result).slice(0, 400), utilityResult: res.result };
     }
@@ -183,7 +194,9 @@ function createAutonomousRuntime({
     let recoveryHint = "";
     let failedAttempts = 0;
 
+    let preserveGuideOverlay = false;
     motor.safety.resetAbort();
+    motor.pointer.clearMarks();
     const stopListener = () => motor.safety.abort("Cancelled by scheduler/watchdog");
     if (abortSignal) {
       if (abortSignal.aborted) stopListener();
@@ -232,7 +245,7 @@ function createAutonomousRuntime({
         // 2. THINK
         recordTrace(
           `Step ${stepIndex + 1} · Thinking`,
-          llmConfig?.model ? `${llmConfig.protocol} / ${llmConfig.model}` : "Local dry-run simulation",
+          llmConfig?.model ? `${llmConfig.protocol} / ${llmConfig.model}` : "Local simulation",
         );
         let decision = null;
         if (!llmConfig?.protocol || !llmConfig?.model) {
@@ -245,6 +258,16 @@ function createAutonomousRuntime({
               action: job.playbook?.stages?.[stepIndex]
                 ? { type: "wait", targetLabel: job.playbook.stages[stepIndex].title, summary: job.playbook.stages[stepIndex].guidance }
                 : { type: "done", summary: `Dry-run completed ${job.playbook?.stages?.length || 0} playbook stage(s).` },
+            };
+          } else if (autonomyMode === "guide") {
+            const firstStage = job.playbook?.stages?.[0];
+            decision = {
+              observation: `Active window: ${beforeFrame.activeWindow?.title || "Desktop"}.`,
+              reasoning: firstStage
+                ? `Next playbook stage: ${firstStage.title} — ${firstStage.guidance}`
+                : "No model or playbook stages configured yet. Teach this job or connect a model in Settings.",
+              expectedPostcondition: firstStage?.verifyCondition || "",
+              action: { type: "wait", targetLabel: firstStage?.title || "Teach job first" },
             };
           } else {
             throw Error("Configure a local or cloud model endpoint in Settings before running this job.");
@@ -260,6 +283,7 @@ function createAutonomousRuntime({
                 history,
                 frame: beforeFrame,
                 recoveryHint,
+                autonomyMode,
               }),
             },
           ];
@@ -388,35 +412,111 @@ function createAutonomousRuntime({
         let screenshotPath = null;
 
         if (autonomyMode === "guide") {
+          const label = action.targetLabel || decision.reasoning || action.type;
           if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
             motor.pointer.highlight({
               action: "box",
               x: Number(action.x),
               y: Number(action.y),
-              w: 60,
-              h: 40,
-              text: action.targetLabel || decision.reasoning,
+              w: 64,
+              h: 44,
+              text: label,
             });
+            preserveGuideOverlay = true;
           }
           verifyStatus = "guided";
-          verifyDetail = `Highlighted recommended step: ${action.targetLabel || action.type}`;
+          verifyDetail = `Highlighted recommended step: ${label}`;
+          const step = memory.addRunStep(run.id, {
+            stepIndex,
+            observeSummary: decision.observation || "",
+            thinkReason: decision.reasoning || "",
+            action,
+            expectedPostcondition: decision.expectedPostcondition || "",
+            verifyStatus,
+            verifyDetail,
+            memorySnapshot: postMem,
+            durationMs: Date.now() - startedAt,
+          });
+          history.push(step);
+          recordTrace("Guide ready", label);
+          const guidedRun = memory.updateRun(run.id, {
+            status: "completed",
+            summary: `Guide: ${label}`,
+          });
+          memory.addMessage(jobId, {
+            role: "assistant",
+            kind: "execution_event",
+            content: `Next recommended step: ${label}${decision.reasoning ? `\n${decision.reasoning}` : ""}`,
+            metadata: {
+              runId: run.id,
+              status: "completed",
+              steps: history.length,
+              durationMs: Date.now() - runStartMs,
+              trace,
+            },
+          });
+          onEvent({ type: "step_completed", run: guidedRun, step });
+          onEvent({ type: "run_finished", run: guidedRun, job });
+          return { run: guidedRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
         } else if (autonomyMode === "dry_run") {
           verifyStatus = "simulated";
-          verifyDetail = `Simulated ${action.type} without touching OS.`;
+          verifyDetail = `Simulated ${action.type}${action.targetLabel ? ` (${action.targetLabel})` : ""} without touching OS.`;
+          // Prevent infinite dry-run loops if a model keeps proposing steps past playbook length + 3.
+          const cap = Math.max(3, (job.playbook?.stages?.length || 1) + 2);
+          if (stepIndex + 1 >= cap) {
+            const step = memory.addRunStep(run.id, {
+              stepIndex,
+              observeSummary: decision.observation || "",
+              thinkReason: decision.reasoning || "",
+              action,
+              expectedPostcondition: decision.expectedPostcondition || "",
+              verifyStatus,
+              verifyDetail,
+              memorySnapshot: postMem,
+              durationMs: Date.now() - startedAt,
+            });
+            history.push(step);
+            const dryDone = memory.updateRun(run.id, {
+              status: "completed",
+              summary: `Dry-run simulated ${history.length} step(s) without touching the OS.`,
+            });
+            memory.addMessage(jobId, {
+              role: "assistant",
+              kind: "execution_event",
+              content: dryDone.summary,
+              metadata: {
+                runId: run.id,
+                status: "completed",
+                steps: history.length,
+                durationMs: Date.now() - runStartMs,
+                trace,
+              },
+            });
+            onEvent({ type: "step_completed", run: dryDone, step });
+            onEvent({ type: "run_finished", run: dryDone, job });
+            return { run: dryDone, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+          }
         } else {
           if (requiresConfirmation(autonomyMode, action, decision.reasoning)) {
             const approved = await motor.safety.requestConfirmation({
               kind: action.type === "utility_exec" ? "utility" : "custom",
-              title: `Approve ${action.type}: ${action.targetLabel || action.text || ""}`.trim(),
+              title: `Approve ${action.type}: ${action.targetLabel || action.text || action.to || action.path || ""}`.trim(),
               details: decision.reasoning,
               previewImage: beforeFrame.image,
               riskLevel: "high",
               signal: motor.safety.getSignal(),
             });
             if (!approved) {
+              recordTrace("Cancelled", "Action denied by user confirmation.");
               const stopped = memory.updateRun(run.id, {
                 status: "stopped",
                 summary: "User declined action confirmation.",
+              });
+              memory.addMessage(jobId, {
+                role: "assistant",
+                kind: "execution_event",
+                content: "Stopped — you declined the action confirmation prompt.",
+                metadata: { runId: run.id, status: "stopped", durationMs: Date.now() - runStartMs, trace },
               });
               onEvent({ type: "run_finished", run: stopped, job });
               return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
@@ -428,17 +528,42 @@ function createAutonomousRuntime({
             memory.memorySet(run.id, jobId, "_last_utility_result", execRes.utilityResult);
           }
 
+          // Smart settle wait so Windows finishes painting/launching before verification.
+          const isUtility = [
+            "clipboard_read",
+            "clipboard_write",
+            "fs_list",
+            "fs_read_text",
+            "fs_mkdir",
+            "fs_write_text",
+            "fs_append_text",
+            "fs_move",
+            "utility_exec",
+          ].includes(action.type);
+          let afterFrame = beforeFrame;
+          if (!isUtility) {
+            if (action.type === "launch_app" || action.type === "focus_window") {
+              await wait(1200);
+            } else if (["click", "double_click", "right_click", "drag", "press"].includes(action.type)) {
+              await wait(500);
+            } else if (["type", "scroll"].includes(action.type)) {
+              await wait(300);
+            }
+            afterFrame = await motor.captureScreen({ includeControls: true });
+          }
+
           // 4. VERIFY & SELF-HEAL
-          const afterFrame = await motor.captureScreen({ includeControls: true });
           const check = !execRes.ok
             ? { ok: false, status: "failed", detail: execRes.detail }
-            : verifyTransition({
-                action,
-                beforeFrame,
-                afterFrame,
-                motor,
-                expectedPostcondition: decision.expectedPostcondition,
-              });
+            : isUtility
+              ? { ok: true, status: "verified", detail: execRes.detail }
+              : verifyTransition({
+                  action,
+                  beforeFrame,
+                  afterFrame,
+                  motor,
+                  expectedPostcondition: decision.expectedPostcondition,
+                });
 
           if (check.ok) {
             verifyStatus = failedAttempts > 0 ? "recovered" : "verified";
@@ -558,7 +683,13 @@ function createAutonomousRuntime({
       return { run: updated, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
     } finally {
       if (abortSignal) abortSignal.removeEventListener("abort", stopListener);
-      motor.pointer.clearMarks();
+      if (!preserveGuideOverlay) {
+        motor.pointer.clearMarks();
+      } else {
+        // Leave Guide highlight visible so the user can actually see it.
+        const clearTimer = setTimeout(() => motor.pointer.clearMarks(), 10_000);
+        clearTimer.unref?.();
+      }
       motor.safety.disarmEscape();
     }
   }

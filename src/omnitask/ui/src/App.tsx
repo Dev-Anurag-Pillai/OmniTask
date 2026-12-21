@@ -144,7 +144,14 @@ function StudioApp() {
       setSchedulerStatus(st as SchedulerStatus);
     });
     const unsubRec = subscribe("omnitask:recorder", (st) => {
-      setIsRecording(!!(st as { recording?: boolean }).recording);
+      const state = st as { recording?: boolean; compiling?: boolean };
+      setIsRecording(!!state.recording);
+      if (state.compiling) {
+        setIsTeaching(true);
+      } else if (state.compiling === false) {
+        setIsTeaching(false);
+        if (selectedJobId) loadJobDetail(selectedJobId).catch(() => {});
+      }
     });
     const unsubInt = subscribe("omnitask:interrupt", (st) => {
       setIsRunning(false);
@@ -281,10 +288,26 @@ function StudioApp() {
             }}
             onToggleRecord={async () => {
               if (isRecording) {
-                await call("omnitask:recorder:stop");
-                await loadJobDetail(jobDetail.job.id);
+                setIsRecording(false);
+                setIsTeaching(true);
+                try {
+                  await call("omnitask:recorder:stop");
+                } catch (err) {
+                  setInterruptBanner((err as Error).message);
+                } finally {
+                  setIsRecording(false);
+                  setIsTeaching(false);
+                  await refreshAll();
+                  await loadJobDetail(jobDetail.job.id);
+                }
               } else {
-                await call("omnitask:recorder:start", { jobId: jobDetail.job.id });
+                try {
+                  await call("omnitask:recorder:start", { jobId: jobDetail.job.id });
+                  setIsRecording(true);
+                } catch (err) {
+                  setInterruptBanner((err as Error).message);
+                  setIsRecording(false);
+                }
               }
             }}
             onCoachInterrupt={async (situation, behavior) => {
