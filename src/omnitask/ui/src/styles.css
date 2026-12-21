@@ -989,6 +989,23 @@ textarea.input:focus {
   cursor: pointer;
 }
 
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.range-input {
+  width: 100%;
+  accent-color: var(--primary-bg);
+  cursor: pointer;
+}
+.range-input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 /* First-Run Setup Guide Modal */
 .modal-scrim {
   position: fixed;

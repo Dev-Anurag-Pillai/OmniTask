@@ -70,6 +70,18 @@ export interface LiveScreenStats {
   avgGrabMs: number;
 }
 
+export interface InteractionPrefs {
+  showVirtualCursor: boolean;
+  moveRealCursor: boolean;
+  cursorSpeed: number;
+  humanCursorPath: boolean;
+  showClickRipple: boolean;
+  keepCursorVisible: boolean;
+  humanTyping: boolean;
+  typingWpm: number;
+  typingJitter: number;
+}
+
 export interface PointerHighlight {
   action: "box" | "label" | "line" | "pointer";
   x: number;

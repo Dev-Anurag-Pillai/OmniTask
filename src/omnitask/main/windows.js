@@ -92,6 +92,18 @@ function createOverlayWindow() {
   hardenWindow(win);
   win.setIgnoreMouseEvents(true);
   win.setAlwaysOnTop(true, "screen-saver");
+  // On Windows 11+, keep the virtual cursor & ripple visible to the human
+  // while excluding the overlay from screen captures so diffing stays clean.
+  if (process.platform === "win32") {
+    const build = Number(String(require("node:os").release()).split(".")[2] || 0);
+    if (build >= 22000) {
+      try {
+        win.setContentProtection(true);
+      } catch {
+        // Ignore if unsupported on this compositor configuration.
+      }
+    }
+  }
   win.loadFile(OVERLAY_HTML);
   return win;
 }

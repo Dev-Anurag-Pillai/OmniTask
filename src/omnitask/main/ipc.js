@@ -1,6 +1,6 @@
 const { ipcMain, dialog } = require("electron");
 const fs = require("node:fs");
-const { listProtocols } = require("../motor");
+const { listProtocols, DEFAULT_INTERACTION_PREFS, normalizeInteractionPrefs } = require("../motor");
 const { exportJobBundle, importJobBundle, exportJobMarkdown } = require("../brain/portability");
 
 function registerIpcHandlers({
@@ -59,6 +59,9 @@ function registerIpcHandlers({
         defaultAutonomyMode: memory.getSetting("defaultAutonomyMode", "supervised"),
         hasCompletedOnboarding: memory.getSetting("hasCompletedOnboarding", false),
         hideWindowDuringRuns: memory.getSetting("hideWindowDuringRuns", false),
+        interactionPrefs: normalizeInteractionPrefs(
+          memory.getSetting("interactionPrefs", DEFAULT_INTERACTION_PREFS),
+        ),
       },
     };
   });
@@ -212,10 +215,11 @@ function registerIpcHandlers({
 
   // Settings & LLM Config
   handle("omnitask:settings:save", ({ key, value }) => {
-    memory.setSetting(key, value);
-    if (key === "startAtLogin") setLoginItem?.(!!value);
-    if (key === "schedulerPaused") scheduler.setMasterPaused(!!value);
-    return true;
+    const stored = key === "interactionPrefs" ? normalizeInteractionPrefs(value) : value;
+    memory.setSetting(key, stored);
+    if (key === "startAtLogin") setLoginItem?.(!!stored);
+    if (key === "schedulerPaused") scheduler.setMasterPaused(!!stored);
+    return stored;
   });
 
   handle("omnitask:llm:save", ({ protocol, baseUrl, model, apiKey, clearApiKey }) => {

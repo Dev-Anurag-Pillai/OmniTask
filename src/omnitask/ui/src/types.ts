@@ -170,6 +170,18 @@ export interface TraceEntry {
   detail?: string;
 }
 
+export interface InteractionPrefs {
+  showVirtualCursor: boolean;
+  moveRealCursor: boolean;
+  cursorSpeed: number;
+  humanCursorPath: boolean;
+  showClickRipple: boolean;
+  keepCursorVisible: boolean;
+  humanTyping: boolean;
+  typingWpm: number;
+  typingJitter: number;
+}
+
 export interface BootstrapPayload {
   version: string;
   platform: string;
@@ -191,6 +203,7 @@ export interface BootstrapPayload {
     defaultAutonomyMode: AutonomyMode;
     hasCompletedOnboarding: boolean;
     hideWindowDuringRuns: boolean;
+    interactionPrefs: InteractionPrefs;
   };
 }
 

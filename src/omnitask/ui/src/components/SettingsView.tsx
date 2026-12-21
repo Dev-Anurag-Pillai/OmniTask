@@ -1,7 +1,43 @@
 import { useState } from "react";
 import { BookOpen, Moon, PanelLeftOpen, Sun } from "lucide-react";
-import type { AudioStatus, LLMConfigView, ProtocolDescriptor } from "../types";
+import type { AudioStatus, InteractionPrefs, LLMConfigView, ProtocolDescriptor } from "../types";
 import { call } from "../api";
+
+const PRESETS: Record<"instant" | "natural" | "demo", InteractionPrefs> = {
+  instant: {
+    showVirtualCursor: false,
+    moveRealCursor: false,
+    cursorSpeed: 3.0,
+    humanCursorPath: false,
+    showClickRipple: false,
+    keepCursorVisible: false,
+    humanTyping: false,
+    typingWpm: 220,
+    typingJitter: 0,
+  },
+  natural: {
+    showVirtualCursor: true,
+    moveRealCursor: true,
+    cursorSpeed: 1.0,
+    humanCursorPath: true,
+    showClickRipple: true,
+    keepCursorVisible: true,
+    humanTyping: true,
+    typingWpm: 75,
+    typingJitter: 0.3,
+  },
+  demo: {
+    showVirtualCursor: true,
+    moveRealCursor: true,
+    cursorSpeed: 0.55,
+    humanCursorPath: true,
+    showClickRipple: true,
+    keepCursorVisible: true,
+    humanTyping: true,
+    typingWpm: 45,
+    typingJitter: 0.35,
+  },
+};
 
 interface SettingsViewProps {
   version: string;
@@ -12,9 +48,11 @@ interface SettingsViewProps {
   startAtLogin: boolean;
   hideWindowDuringRuns: boolean;
   hotkey: string;
+  interactionPrefs: InteractionPrefs;
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
   onSaveLlmConfig: (cfg: LLMConfigView) => void;
+  onSaveInteractionPrefs: (prefs: InteractionPrefs) => Promise<void>;
   onChangeTheme: (theme: "dark" | "light") => Promise<void>;
   onSaveSetting: (key: string, value: unknown) => Promise<void>;
   onShowGuide: () => void;
@@ -29,9 +67,11 @@ export function SettingsView({
   startAtLogin,
   hideWindowDuringRuns,
   hotkey,
+  interactionPrefs,
   sidebarOpen,
   onOpenSidebar,
   onSaveLlmConfig,
+  onSaveInteractionPrefs,
   onChangeTheme,
   onSaveSetting,
   onShowGuide,
@@ -203,6 +243,169 @@ export function SettingsView({
                 </div>
               </div>
             )}
+          </div>
+
+          <div className="section">
+            <div className="row-between">
+              <div className="section-title" style={{ margin: 0 }}>Cursor &amp; typing</div>
+              <div className="row">
+                <button
+                  className={`btn btn-sm ${!interactionPrefs.humanTyping && !interactionPrefs.moveRealCursor && !interactionPrefs.showVirtualCursor ? "btn-primary" : ""}`}
+                  onClick={() => onSaveInteractionPrefs(PRESETS.instant)}
+                >
+                  Instant
+                </button>
+                <button
+                  className={`btn btn-sm ${interactionPrefs.humanTyping && interactionPrefs.moveRealCursor && interactionPrefs.cursorSpeed === 1 && interactionPrefs.typingWpm === 75 ? "btn-primary" : ""}`}
+                  onClick={() => onSaveInteractionPrefs(PRESETS.natural)}
+                >
+                  Natural
+                </button>
+                <button
+                  className={`btn btn-sm ${interactionPrefs.humanTyping && interactionPrefs.cursorSpeed === 0.55 && interactionPrefs.typingWpm === 45 ? "btn-primary" : ""}`}
+                  onClick={() => onSaveInteractionPrefs(PRESETS.demo)}
+                >
+                  Slow demo
+                </button>
+              </div>
+            </div>
+            <div className="grid-2">
+              <div className="field" style={{ gap: 10 }}>
+                <label className="switch-row muted">
+                  <span>Show virtual cursor</span>
+                  <input
+                    type="checkbox"
+                    checked={interactionPrefs.showVirtualCursor}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({ ...interactionPrefs, showVirtualCursor: e.target.checked })
+                    }
+                  />
+                </label>
+                <label className="switch-row muted">
+                  <span>Move real mouse smoothly</span>
+                  <input
+                    type="checkbox"
+                    checked={interactionPrefs.moveRealCursor}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({ ...interactionPrefs, moveRealCursor: e.target.checked })
+                    }
+                  />
+                </label>
+                <label className="switch-row muted">
+                  <span>Curved human mouse path</span>
+                  <input
+                    type="checkbox"
+                    checked={interactionPrefs.humanCursorPath}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({ ...interactionPrefs, humanCursorPath: e.target.checked })
+                    }
+                  />
+                </label>
+                <label className="switch-row muted">
+                  <span>Show click ripple</span>
+                  <input
+                    type="checkbox"
+                    checked={interactionPrefs.showClickRipple}
+                    disabled={!interactionPrefs.showVirtualCursor}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({ ...interactionPrefs, showClickRipple: e.target.checked })
+                    }
+                  />
+                </label>
+                <label className="switch-row muted">
+                  <span>Keep cursor visible after click</span>
+                  <input
+                    type="checkbox"
+                    checked={interactionPrefs.keepCursorVisible}
+                    disabled={!interactionPrefs.showVirtualCursor}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({ ...interactionPrefs, keepCursorVisible: e.target.checked })
+                    }
+                  />
+                </label>
+                <div className="slider-row">
+                  <div className="row-between small muted">
+                    <span>Cursor speed</span>
+                    <span className="mono">{interactionPrefs.cursorSpeed.toFixed(2)}×</span>
+                  </div>
+                  <input
+                    className="range-input"
+                    type="range"
+                    min={0.3}
+                    max={3.0}
+                    step={0.05}
+                    value={interactionPrefs.cursorSpeed}
+                    disabled={!interactionPrefs.showVirtualCursor && !interactionPrefs.moveRealCursor}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({
+                        ...interactionPrefs,
+                        cursorSpeed: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="field" style={{ gap: 10 }}>
+                <label className="switch-row muted">
+                  <span>Type like a human (visible keystrokes)</span>
+                  <input
+                    type="checkbox"
+                    checked={interactionPrefs.humanTyping}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({ ...interactionPrefs, humanTyping: e.target.checked })
+                    }
+                  />
+                </label>
+                <div className="slider-row">
+                  <div className="row-between small muted">
+                    <span>Typing speed</span>
+                    <span className="mono">
+                      {interactionPrefs.typingWpm} WPM (~{Math.round(60000 / (interactionPrefs.typingWpm * 5))} ms/key)
+                    </span>
+                  </div>
+                  <input
+                    className="range-input"
+                    type="range"
+                    min={20}
+                    max={220}
+                    step={5}
+                    value={interactionPrefs.typingWpm}
+                    disabled={!interactionPrefs.humanTyping}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({
+                        ...interactionPrefs,
+                        typingWpm: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div className="slider-row">
+                  <div className="row-between small muted">
+                    <span>Typing rhythm variation</span>
+                    <span className="mono">{Math.round(interactionPrefs.typingJitter * 100)}%</span>
+                  </div>
+                  <input
+                    className="range-input"
+                    type="range"
+                    min={0}
+                    max={0.7}
+                    step={0.05}
+                    value={interactionPrefs.typingJitter}
+                    disabled={!interactionPrefs.humanTyping}
+                    onChange={(e) =>
+                      onSaveInteractionPrefs({
+                        ...interactionPrefs,
+                        typingJitter: Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <span className="small dim">
+                  Changes apply immediately to active and future runs. Press Esc anytime to stop mid-glide or mid-word.
+                </span>
+              </div>
+            </div>
           </div>
 
           <div className="grid-2">

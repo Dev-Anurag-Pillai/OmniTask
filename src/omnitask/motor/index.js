@@ -8,6 +8,11 @@ const { createScreenAdapter } = require("./screen");
 const { createLLMRouter } = require("./llm/router");
 const { listProtocols, getProtocol, validateBaseUrl } = require("./llm/protocols");
 const { createLiveStreamSession } = require("./llm/live-stream");
+const {
+  DEFAULT_INTERACTION_PREFS,
+  INTERACTION_PRESETS,
+  normalizeInteractionPrefs,
+} = require("./interaction");
 
 // Unified Hardware-Abstraction Layer (HAL) isolating all low-level desktop
 // sensory, actuator, audio, safety, and model-transport primitives from the Brain.
@@ -66,11 +71,17 @@ function createOmniMotor(options = {}) {
     getBounds,
     overlaySend: options.overlaySend,
     overlayClear: options.overlayClear,
+    getInteractionPrefs: options.getInteractionPrefs,
     safety,
     wait: options.wait,
   });
 
-  const keyboard = createKeyboardAdapter({ driver, safety });
+  const keyboard = createKeyboardAdapter({
+    driver,
+    safety,
+    getInteractionPrefs: options.getInteractionPrefs,
+    wait: options.wait,
+  });
 
   const vendorDir =
     options.whisperVendorDir ||
@@ -119,6 +130,9 @@ function createOmniMotor(options = {}) {
 module.exports = {
   createOmniMotor,
   createLiveStreamSession,
+  DEFAULT_INTERACTION_PREFS,
+  INTERACTION_PRESETS,
+  normalizeInteractionPrefs,
   listProtocols,
   getProtocol,
   validateBaseUrl,

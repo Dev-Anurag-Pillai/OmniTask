@@ -333,10 +333,11 @@ test("Runtime executes multi-action batch with fast waitForFrameChange and stops
   });
 
   assert.equal(res.run.status, "completed");
-  assert.equal(events.length, 3);
   assert.equal(events[0][0], "click");
-  assert.deepEqual(events[1], ["type", "hello"]);
-  assert.deepEqual(events[2], ["press", "enter"]);
+  const typed = events.filter((e) => e[0] === "type").map((e) => e[1]).join("");
+  assert.equal(typed, "hello");
+  assert.equal(events.filter((e) => e[0] === "type").length, 5);
+  assert.deepEqual(events[events.length - 1], ["press", "enter"]);
   assert.equal(waitForChangeCalls, 1);
   assert.equal(res.steps[0].action.type, "batch");
   assert.ok(res.steps[0].verifyDetail.includes("batch 3/3"));

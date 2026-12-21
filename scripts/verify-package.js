@@ -58,6 +58,7 @@ function verifyResources(root, electronPlatformName, cpu, projectDir) {
     "/src/omnitask/main/preload-studio.js",
     "/src/omnitask/main/preload-capture.js",
     "/src/omnitask/motor/index.js",
+    "/src/omnitask/motor/interaction.js",
     "/src/omnitask/motor/live-screen.js",
     "/src/omnitask/motor/llm/live-stream.js",
     "/src/omnitask/brain/db.js",

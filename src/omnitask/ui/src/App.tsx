@@ -5,6 +5,7 @@ import type {
   AutonomyMode,
   BootstrapPayload,
   IncidentRecord,
+  InteractionPrefs,
   JobDetailPayload,
   JobRecord,
   LLMConfigView,
@@ -410,11 +411,18 @@ function StudioApp() {
           startAtLogin={boot.settings.startAtLogin}
           hideWindowDuringRuns={boot.settings.hideWindowDuringRuns}
           hotkey={boot.settings.hotkey}
+          interactionPrefs={boot.settings.interactionPrefs}
           sidebarOpen={sidebarOpen}
           onOpenSidebar={() => setSidebarOpen(true)}
           onSaveLlmConfig={(cfg: LLMConfigView) =>
             setBoot((prev) => (prev ? { ...prev, llmConfig: cfg } : prev))
           }
+          onSaveInteractionPrefs={async (next: InteractionPrefs) => {
+            setBoot((prev) =>
+              prev ? { ...prev, settings: { ...prev.settings, interactionPrefs: next } } : prev,
+            );
+            await call("omnitask:settings:save", { key: "interactionPrefs", value: next });
+          }}
           onChangeTheme={async (nextTheme) => {
             setTheme(nextTheme);
             document.documentElement.setAttribute("data-theme", nextTheme);

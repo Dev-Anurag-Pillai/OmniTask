@@ -165,7 +165,10 @@ test("OmniMotor pointer drag, keyboard, and Escape kill switch work safely", asy
 
   await motor.keyboard.type("hello world");
   await motor.keyboard.press("ctrl+c");
-  assert.deepEqual(events.slice(-2), [["type", "hello world"], ["press", "ctrl+c"]]);
+  const typedText = events.filter((e) => e[0] === "type").map((e) => e[1]).join("");
+  assert.equal(typedText, "hello world");
+  assert.ok(events.filter((e) => e[0] === "type").length > 1, "Default typing should emit visible per-character keystrokes");
+  assert.deepEqual(events[events.length - 1], ["press", "ctrl+c"]);
 
   let aborted = false;
   motor.safety.armEscape(() => {
@@ -420,4 +423,118 @@ test("live_websocket protocol connects via WebSocket, streams JPEG frames, handl
     ),
     false,
   );
+});
+
+test("Human-like cursor gliding, click ripple, and typing speed prefs work and respect Esc abort", async () => {
+  const {
+    normalizeInteractionPrefs,
+    computeMoveSteps,
+    computeCharDelayMs,
+  } = require("../src/omnitask/motor/interaction");
+
+  // Clamping & defaults
+  const norm = normalizeInteractionPrefs({ cursorSpeed: 99, typingWpm: 2, typingJitter: 5 });
+  assert.equal(norm.cursorSpeed, 3.0);
+  assert.equal(norm.typingWpm, 15);
+  assert.equal(norm.typingJitter, 0.7);
+  assert.equal(norm.showVirtualCursor, true);
+
+  // Curved path ends exactly on destination; instant straight path uses 1 step
+  const curved = computeMoveSteps({ x: 0, y: 0 }, { x: 800, y: 400 }, { cursorSpeed: 1, humanCursorPath: true }, () => 0.8);
+  assert.ok(curved.points.length >= 10);
+  assert.deepEqual(curved.points[curved.points.length - 1], { x: 800, y: 400 });
+  const instant = computeMoveSteps({ x: 0, y: 0 }, { x: 800, y: 400 }, { cursorSpeed: 3, humanCursorPath: false });
+  assert.equal(instant.points.length, 1);
+
+  // Punctuation pauses longer than plain characters
+  const plainDelay = computeCharDelayMs("a", "b", { humanTyping: true, typingWpm: 60, typingJitter: 0 });
+  const dotDelay = computeCharDelayMs(".", "a", { humanTyping: true, typingWpm: 60, typingJitter: 0 });
+  assert.ok(dotDelay > plainDelay);
+  assert.equal(computeCharDelayMs("a", "b", { humanTyping: false }), 0);
+
+  // Pointer moves real cursor smoothly & leaves it at target when moveRealCursor: true
+  const moves = [];
+  const overlayEvents = [];
+  const typedChunks = [];
+  const waits = [];
+  let cursorPos = { x: 10, y: 10 };
+  let prefs = {
+    showVirtualCursor: true,
+    moveRealCursor: true,
+    cursorSpeed: 1.0,
+    humanCursorPath: true,
+    showClickRipple: true,
+    keepCursorVisible: true,
+    humanTyping: true,
+    typingWpm: 80,
+    typingJitter: 0,
+  };
+  const motor = createOmniMotor({
+    driver: {
+      move: async (p) => {
+        cursorPos = p;
+        moves.push(p);
+      },
+      click: async () => {},
+      type: async (t) => typedChunks.push(t),
+      press: async () => {},
+      scroll: async () => {},
+      cursorPixels: () => cursorPos,
+      pressing: () => false,
+    },
+    getBounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    overlaySend: (ev) => overlayEvents.push(ev),
+    getInteractionPrefs: () => prefs,
+    wait: async (ms) => {
+      waits.push(ms);
+    },
+  });
+
+  await motor.pointer.click({ x: 500, y: 400 });
+  assert.ok(moves.length >= 5, "Expected multi-step human cursor glide");
+  assert.deepEqual(cursorPos, { x: 500, y: 400 }, "Real cursor should stay at clicked target");
+  assert.ok(overlayEvents.some((e) => e.action === "tap"), "Expected click ripple event");
+
+  // Type char-by-char when humanTyping is on (including emoji surrogate pair intact)
+  await motor.keyboard.type("Hi!🙂");
+  assert.deepEqual(typedChunks, ["H", "i", "!", "🙂"]);
+  assert.ok(waits.length >= 3);
+
+  // Toggle off live: instant bulk typing + no virtual cursor overlay/ripple
+  prefs = {
+    ...prefs,
+    showVirtualCursor: false,
+    moveRealCursor: false,
+    showClickRipple: false,
+    humanCursorPath: false,
+    cursorSpeed: 3.0,
+    humanTyping: false,
+  };
+  overlayEvents.length = 0;
+  typedChunks.length = 0;
+  cursorPos = { x: 10, y: 10 };
+  await motor.pointer.click({ x: 700, y: 700 });
+  assert.equal(overlayEvents.length, 0, "Virtual overlay must stay hidden when disabled");
+  assert.deepEqual(cursorPos, { x: 10, y: 10 }, "Real cursor should be restored when moveRealCursor is false");
+  await motor.keyboard.type("Instant!");
+  assert.deepEqual(typedChunks, ["Instant!"]);
+
+  // Abort mid-typing stops immediately
+  prefs = { ...prefs, humanTyping: true };
+  typedChunks.length = 0;
+  const abortMotor = createOmniMotor({
+    driver: {
+      type: async (t) => {
+        typedChunks.push(t);
+        if (typedChunks.length === 2) abortMotor.safety.abort("Esc pressed");
+      },
+      cursorPixels: () => ({ x: 0, y: 0 }),
+    },
+    getInteractionPrefs: () => prefs,
+    wait: async () => {},
+  });
+  await assert.rejects(() => abortMotor.keyboard.type("abcdef"), /emergency stop/i);
+  assert.deepEqual(typedChunks, ["a", "b"]);
+  motor.dispose();
+  abortMotor.dispose();
 });

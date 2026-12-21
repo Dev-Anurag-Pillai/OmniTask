@@ -15,7 +15,7 @@ const {
   shell,
 } = require("electron");
 
-const { createOmniMotor } = require("../motor");
+const { createOmniMotor, DEFAULT_INTERACTION_PREFS, normalizeInteractionPrefs } = require("../motor");
 const { openDatabase } = require("../brain/db");
 const { createMemoryStore } = require("../brain/memory");
 const { createSkillCompiler } = require("../brain/skill-compiler");
@@ -176,6 +176,8 @@ function initApp() {
     access,
     overlaySend: (mark) => sendOverlay("mark", mark),
     overlayClear: () => sendOverlay("clear"),
+    getInteractionPrefs: () =>
+      normalizeInteractionPrefs(memory.getSetting("interactionPrefs", DEFAULT_INTERACTION_PREFS)),
     defaultLLMConfig: () => getLlmConfig(),
     confirmHandler: async (req) => {
       const { dialog } = require("electron");

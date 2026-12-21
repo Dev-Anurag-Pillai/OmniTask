@@ -40,34 +40,63 @@ function drawLine(el, x, y, w, h) {
   svg.innerHTML = '<line x2="100%" y2="100%"/>';
   el.append(svg);
 }
-// OmniTask's precision virtual cursor reticle. The tip is the exact target.
+// OmniTask's precision monochrome cursor. The tip at (0, 0) is the exact click target.
 let peak;
+let lastGrid = null;
 function movePointer(step, pixel) {
   const { x, y } = overlayPoint(step, pixel);
+  lastGrid = { x, y };
   const at = `translate(${x}px, ${y}px)`;
   if (!peak?.isConnected) {
     peak = document.createElement("div");
     peak.innerHTML =
-      '<svg viewBox="0 0 36 36" width="32" height="32"><circle cx="5" cy="5" r="4" fill="#10B981"/><path d="M5 5 L28 14 L18 19 L13 29 Z" fill="#6366F1" stroke="#E2E8F0" stroke-width="2" stroke-linejoin="round"/></svg>';
+      '<svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true"><path d="M2 2 L22 10.5 L12.8 13.8 L9.5 23 Z" fill="#ececec" stroke="#0d0d0d" stroke-width="2" stroke-linejoin="round"/></svg>';
     peak.className = "pointer";
     document.body.append(peak);
-    peak.style.transform = at + " translate(24px, 32px)";
+    peak.style.transitionDuration = "0ms";
+    peak.style.transform = at;
     void peak.offsetWidth;
   }
+  const dur =
+    typeof step.durationMs === "number" && Number.isFinite(step.durationMs)
+      ? Math.max(0, Math.round(step.durationMs))
+      : step.slow
+        ? 450
+        : 0;
+  peak.style.transitionDuration = dur > 0 ? `${dur}ms` : "0ms";
   peak.className = step.slow ? "pointer slow" : "pointer";
   peak.style.transform = at;
 }
-function tapPointer() {
-  if (!peak) return;
-  peak.classList.remove("tap");
-  void peak.offsetWidth;
-  peak.classList.add("tap");
+function spawnRipple(x, y, { button, count } = {}) {
+  const ring = document.createElement("div");
+  ring.className =
+    button === "right" ? "click-ripple right" : count === 2 ? "click-ripple double" : "click-ripple";
+  ring.style.left = `${x}px`;
+  ring.style.top = `${y}px`;
+  document.body.append(ring);
+  setTimeout(() => ring.remove(), count === 2 ? 420 : 340);
+}
+function tapPointer(step, pixel) {
+  if (peak?.isConnected) {
+    peak.classList.remove("tap");
+    void peak.offsetWidth;
+    peak.classList.add("tap");
+  }
+  const pos =
+    step && Number.isFinite(step.x) && Number.isFinite(step.y)
+      ? overlayPoint(step, pixel)
+      : lastGrid;
+  if (pos) spawnRipple(pos.x, pos.y, step || {});
 }
 const bridge = globalThis.omnitask;
-bridge.on("clear", () => document.body.replaceChildren());
+bridge.on("clear", () => {
+  document.body.replaceChildren();
+  peak = null;
+  lastGrid = null;
+});
 bridge.on("mark", (s, pixel) => {
   if (s.action === "pointer") return movePointer(s, pixel);
-  if (s.action === "tap") return tapPointer();
+  if (s.action === "tap") return tapPointer(s, pixel);
   if (s.action === "numbers") {
     document.body.replaceChildren();
     for (const [i, { x, y }] of s.points.entries()) {
