@@ -17,7 +17,23 @@ function createOmniMotor(options = {}) {
   const getBounds =
     options.getBounds ||
     (() => {
-      if (electron?.screen) return electron.screen.getPrimaryDisplay().bounds;
+      if (electron?.screen) {
+        const display = electron.screen.getPrimaryDisplay();
+        if (typeof electron.screen.dipToScreenRect === "function") {
+          try {
+            return electron.screen.dipToScreenRect(null, display.bounds);
+          } catch {
+            // Fall through to scale multiplication.
+          }
+        }
+        const s = display.scaleFactor || 1;
+        return {
+          x: Math.round(display.bounds.x * s),
+          y: Math.round(display.bounds.y * s),
+          width: Math.round(display.bounds.width * s),
+          height: Math.round(display.bounds.height * s),
+        };
+      }
       return { x: 0, y: 0, width: 1920, height: 1080 };
     });
 
@@ -27,7 +43,12 @@ function createOmniMotor(options = {}) {
     confirmHandler: options.confirmHandler,
   });
 
-  const apps = createAppsAdapter(options.appsOptions);
+  const apps = createAppsAdapter({
+    openExternal: electron?.shell?.openExternal
+      ? (uri) => electron.shell.openExternal(uri)
+      : undefined,
+    ...(options.appsOptions || {}),
+  });
 
   const screen = createScreenAdapter({
     electron,

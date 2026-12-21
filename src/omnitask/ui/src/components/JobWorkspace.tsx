@@ -12,6 +12,7 @@ import {
   Play,
   Square,
 } from "lucide-react";
+import { call, subscribe } from "../api";
 import { startDictation } from "../voice";
 import type {
   AudioStatus,
@@ -23,6 +24,7 @@ import type {
 interface JobWorkspaceProps {
   detail: JobDetailPayload;
   liveSteps: RunStepRecord[];
+  liveStatus: string;
   isRunning: boolean;
   isRecording: boolean;
   interruptBanner: string | null;
@@ -50,6 +52,7 @@ const STARTERS = [
 export function JobWorkspace({
   detail,
   liveSteps,
+  liveStatus,
   isRunning,
   isRecording,
   interruptBanner,
@@ -86,11 +89,32 @@ export function JobWorkspace({
 
   const openIncidents = detail.incidents.filter((i) => i.status === "open").length;
 
+  useEffect(() => {
+    const unsub = subscribe("omnitask:dictation", (payload) => {
+      const ev = payload as { type?: string; text?: string; isFinal?: boolean };
+      if (ev.type === "transcript" && ev.isFinal && ev.text) {
+        setDraft((prev) => (prev ? `${prev} ${ev.text}` : ev.text!));
+      } else if (ev.type === "end" || ev.type === "error") {
+        setDictating(false);
+      }
+    });
+    return unsub;
+  }, []);
+
   function toggleVoice() {
     if (dictating) {
-      stopDictationRef.current?.();
-      stopDictationRef.current = null;
+      if (audioStatus.mode === "windows-offline-speech") {
+        call("omnitask:audio:dictate-stop").catch(() => {});
+      } else {
+        stopDictationRef.current?.();
+        stopDictationRef.current = null;
+      }
       setDictating(false);
+      return;
+    }
+    if (audioStatus.mode === "windows-offline-speech") {
+      setDictating(true);
+      call("omnitask:audio:dictate-start").catch(() => setDictating(false));
       return;
     }
     const stop = startDictation({
@@ -247,6 +271,11 @@ export function JobWorkspace({
                   </div>
                 );
               })}
+              {isRunning && liveStatus && (
+                <div className="small dim" style={{ padding: "4px 2px" }}>
+                  {liveStatus}
+                </div>
+              )}
               <div ref={endRef} />
             </>
           )}

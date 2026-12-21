@@ -10,6 +10,7 @@ const {
   clipboard,
   desktopCapturer,
   screen,
+  shell,
 } = require("electron");
 
 const { createOmniMotor } = require("../motor");
@@ -154,19 +155,21 @@ function initApp() {
   if (!SMOKE_MODE) {
     try {
       driver = require(path.join(ROOT_DIR, "app", "native.js"));
-    } catch {
+    } catch (err) {
+      console.error("[OmniTask] Native input driver failed to load:", err.message);
       driver = null;
     }
     try {
       const { platformAccess } = require(path.join(ROOT_DIR, "app", "controls", "platform.js"));
       access = platformAccess((read) => read());
-    } catch {
+    } catch (err) {
+      console.error("[OmniTask] UI automation access failed to load:", err.message);
       access = null;
     }
   }
 
   motor = createOmniMotor({
-    electron: { app, globalShortcut, desktopCapturer, screen },
+    electron: { app, globalShortcut, desktopCapturer, screen, nativeImage, shell },
     driver,
     access,
     overlaySend: (mark) => sendOverlay("mark", mark),
@@ -190,12 +193,35 @@ function initApp() {
 
   const compiler = createSkillCompiler({ llm: motor.llm, memory });
   const coaching = createCoachingEngine({ memory });
+  let studioHiddenForRun = false;
   const runtime = createAutonomousRuntime({
     motor,
     memory,
     screenshotsDir: SMOKE_MODE ? null : path.join(userDataDir, "screenshots"),
     clipboard,
     onEvent: (evt) => {
+      // Minimize Studio during live mutating desktop runs so OmniTask sees the real desktop.
+      if (!SMOKE_MODE && evt.type === "run_started") {
+        const mode = evt.run?.autonomyMode;
+        if (mode === "supervised" || mode === "autonomous") {
+          if (studioWin && !studioWin.isDestroyed() && studioWin.isVisible()) {
+            studioWin.hide();
+            studioHiddenForRun = true;
+          }
+          if (omniBarWin && !omniBarWin.isDestroyed()) {
+            omniBarWin.showInactive();
+          }
+        }
+      } else if (!SMOKE_MODE && (evt.type === "run_finished" || evt.type === "interrupt")) {
+        if (studioHiddenForRun && studioWin && !studioWin.isDestroyed()) {
+          studioHiddenForRun = false;
+          studioWin.show();
+          studioWin.focus();
+        }
+        if (omniBarWin && !omniBarWin.isDestroyed() && omniBarWin.isVisible()) {
+          omniBarWin.hide();
+        }
+      }
       broadcast("omnitask:event", evt);
       rebuildTray(memory);
     },

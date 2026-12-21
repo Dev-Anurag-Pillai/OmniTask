@@ -1,4 +1,4 @@
-const path = require("node:path");
+const { spawn } = require("node:child_process");
 const { WhisperServer } = require("../../../app/whisper");
 
 const DEFAULT_WHISPER_PORT = 8178;
@@ -11,6 +11,42 @@ function getWhisperBaseUrl(env = process.env, customPort) {
   return `http://127.0.0.1:${port}`;
 }
 
+const WIN_DICTATION_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false))
+$writer.AutoFlush = $true
+Add-Type -AssemblyName System.Speech
+$engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine
+$grammar = New-Object System.Speech.Recognition.DictationGrammar
+$engine.LoadGrammar($grammar)
+$engine.SetInputToDefaultAudioDevice()
+$engine.add_SpeechRecognized({
+  param($s, $e)
+  if ($e.Result -and $e.Result.Text) {
+    $safe = $e.Result.Text.Replace('\', '\\').Replace('"', '\"')
+    $writer.WriteLine('{"type":"final","text":"' + $safe + '"}')
+  }
+})
+$engine.add_SpeechHypothesized({
+  param($s, $e)
+  if ($e.Result -and $e.Result.Text) {
+    $safe = $e.Result.Text.Replace('\', '\\').Replace('"', '\"')
+    $writer.WriteLine('{"type":"partial","text":"' + $safe + '"}')
+  }
+})
+$engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
+$writer.WriteLine('{"type":"ready"}')
+try {
+  while ($true) {
+    $line = [Console]::ReadLine()
+    if ($null -eq $line -or $line.Trim() -eq 'stop') { break }
+  }
+} finally {
+  $engine.RecognizeAsyncCancel()
+  $engine.Dispose()
+}
+`;
+
 function createAudioAdapter({
   vendorDir,
   customPort,
@@ -19,6 +55,7 @@ function createAudioAdapter({
 } = {}) {
   let server = null;
   let activeUrl = null;
+  let dictationProc = null;
 
   function initPackaged() {
     if (!vendorDir || server) return;
@@ -61,11 +98,19 @@ function createAudioAdapter({
         message: "Connected to local loopback speech server.",
       };
     }
+    if (process.platform === "win32") {
+      return {
+        available: true,
+        mode: "windows-offline-speech",
+        endpoint: "local-os-speech",
+        message: "Offline Windows voice dictation ready.",
+      };
+    }
     return {
       available: false,
       mode: "web-speech-fallback",
       endpoint: baseUrl,
-      message: "Local speech server offline. Using built-in microphone dictation fallback.",
+      message: "Using microphone dictation fallback.",
     };
   }
 
@@ -112,13 +157,80 @@ function createAudioAdapter({
     return typeof data?.text === "string" ? data.text.trim() : "";
   }
 
+  function startDictation({ onTranscript = () => {}, onError = () => {}, onEnd = () => {} } = {}) {
+    stopDictation();
+    if (process.platform !== "win32") {
+      onError("Native offline dictation is only available on Windows.");
+      onEnd();
+      return false;
+    }
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", WIN_DICTATION_SCRIPT],
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+    );
+    dictationProc = child;
+    let buf = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.type === "final" && msg.text) onTranscript(msg.text, true);
+          else if (msg.type === "partial" && msg.text) onTranscript(msg.text, false);
+        } catch {
+          // Ignore non-JSON lines.
+        }
+      }
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString("utf8");
+    });
+    child.once("exit", (code) => {
+      if (dictationProc === child) dictationProc = null;
+      if (code && stderr.trim()) {
+        onError(stderr.trim().slice(0, 200));
+      }
+      onEnd();
+    });
+    return true;
+  }
+
+  function stopDictation() {
+    if (!dictationProc) return false;
+    const child = dictationProc;
+    dictationProc = null;
+    try {
+      child.stdin?.write("stop\n");
+      child.stdin?.end();
+    } catch {
+      // Ignore if already exited.
+    }
+    setTimeout(() => {
+      if (!child.killed) child.kill();
+    }, 400).unref?.();
+    return true;
+  }
+
   function stopServer() {
+    stopDictation();
     server?.close();
     server = null;
     activeUrl = null;
   }
 
-  return { status, startServer, transcribeWav, stopServer };
+  return {
+    status,
+    startServer,
+    transcribeWav,
+    startDictation,
+    stopDictation,
+    stopServer,
+  };
 }
 
 module.exports = { createAudioAdapter, getWhisperBaseUrl, DEFAULT_WHISPER_PORT };

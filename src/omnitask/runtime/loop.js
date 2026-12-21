@@ -193,6 +193,7 @@ function createAutonomousRuntime({
 
         const startedAt = Date.now();
         // 1. OBSERVE
+        onEvent({ type: "status", runId: run.id, message: `Step ${stepIndex + 1}: Observing screen…` });
         const beforeFrame = await motor.captureScreen({
           includeControls: true,
           includeBadges: autonomyMode === "guide",
@@ -201,6 +202,7 @@ function createAutonomousRuntime({
         const memEntries = memory.memorySnapshot(run.id);
 
         // 2. THINK
+        onEvent({ type: "status", runId: run.id, message: `Step ${stepIndex + 1}: Thinking…` });
         let decision = null;
         if (!llmConfig?.protocol || !llmConfig?.model) {
           if (autonomyMode === "dry_run") {
@@ -247,6 +249,13 @@ function createAutonomousRuntime({
                 ...llmConfig,
                 jsonMode: true,
                 signal: motor.safety.getSignal(),
+                onRetry: ({ attempt, maxRetries, status, waitMs }) => {
+                  onEvent({
+                    type: "status",
+                    runId: run.id,
+                    message: `Endpoint busy${status ? ` (HTTP ${status})` : ""}, retrying (${attempt}/${maxRetries}) in ${Math.round(waitMs / 1000)}s…`,
+                  });
+                },
                 messages: [
                   { role: "system", content: RUNTIME_SYSTEM_PROMPT },
                   { role: "user", content: userContent },

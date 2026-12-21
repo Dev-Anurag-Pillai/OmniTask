@@ -190,7 +190,7 @@ test("OmniMotor pointer drag, keyboard, and Escape kill switch work safely", asy
   motor.dispose();
 });
 
-test("OmniMotor audio status degrades cleanly to web-speech fallback when local Whisper is offline", async () => {
+test("OmniMotor audio status degrades cleanly when local Whisper is offline", async () => {
   const motor = createOmniMotor({
     whisperVendorDir: "Z:/nonexistent-whisper-dir",
     request: async () => {
@@ -198,7 +198,98 @@ test("OmniMotor audio status degrades cleanly to web-speech fallback when local 
     },
   });
   const st = await motor.audio.status();
-  assert.equal(st.available, false);
-  assert.equal(st.mode, "web-speech-fallback");
+  if (process.platform === "win32") {
+    assert.equal(st.available, true);
+    assert.equal(st.mode, "windows-offline-speech");
+  } else {
+    assert.equal(st.available, false);
+    assert.equal(st.mode, "web-speech-fallback");
+  }
+  motor.dispose();
+});
+
+test("OmniMotor LLM retries transient HTTP 503 and surfaces sanitized error details", async () => {
+  let attempts = 0;
+  const retryNotices = [];
+  const flakyFetch = async () => {
+    attempts++;
+    if (attempts < 3) {
+      return new Response(
+        JSON.stringify({ error: { message: "Model temporarily overloaded" } }),
+        { status: 503 },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "recovered on retry" }] } }],
+      }),
+      { status: 200 },
+    );
+  };
+  const motor = createOmniMotor({ request: flakyFetch });
+  const { createLLMRouter } = require("../src/omnitask/motor/llm/router");
+  const router = createLLMRouter({ request: flakyFetch, wait: async () => {} });
+  const res = await router.complete({
+    protocol: "generative_vision",
+    apiKey: "secret-key-xyz",
+    model: "test-model",
+    messages: [{ role: "user", content: "hi" }],
+    onRetry: (info) => retryNotices.push(info),
+  });
+  assert.equal(res.text, "recovered on retry");
+  assert.equal(attempts, 3);
+  assert.equal(retryNotices.length, 2);
+
+  // Also test generative_vision model list filtering excludes embedding/tts/imagen
+  const filterRouter = createLLMRouter({
+    request: async () =>
+      new Response(
+        JSON.stringify({
+          models: [
+            { name: "models/vision-pro", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+            { name: "models/imagen-3", supportedGenerationMethods: ["generateContent"] },
+          ],
+        }),
+        { status: 200 },
+      ),
+  });
+  const models = await filterRouter.listModels({
+    protocol: "generative_vision",
+    apiKey: "secret-key-xyz",
+  });
+  assert.deepEqual(models, ["vision-pro"]);
+
+  // Test error body extraction + 503 guidance when all retries exhaust
+  const deadRouter = createLLMRouter({
+    request: async () =>
+      new Response(
+        JSON.stringify({ error: { message: "Capacity exceeded for secret-key-xyz" } }),
+        { status: 503 },
+      ),
+    wait: async () => {},
+  });
+  await assert.rejects(
+    () =>
+      deadRouter.complete({
+        protocol: "generative_vision",
+        apiKey: "secret-key-xyz",
+        model: "overloaded-model",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    (err) =>
+      err.message.includes("HTTP 503") &&
+      err.message.includes("Capacity exceeded") &&
+      !err.message.includes("secret-key-xyz"),
+  );
+  motor.dispose();
+});
+
+test("OmniMotor Win32 apps.listWindows enumerates live windows without Koffi errors", async () => {
+  if (process.platform !== "win32") return;
+  const motor = createOmniMotor();
+  const wins = await motor.apps.listWindows();
+  assert.ok(Array.isArray(wins));
+  assert.ok(wins.length > 0, "Expected at least one visible titled window on Windows");
   motor.dispose();
 });

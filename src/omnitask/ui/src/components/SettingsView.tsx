@@ -150,13 +150,32 @@ export function SettingsView({
                 <label>
                   API key {llmConfig.hasApiKey && llmConfig.protocol === protocol ? "(saved encrypted)" : ""}
                 </label>
-                <input
-                  className="input"
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="Stored encrypted in OS keychain"
-                />
+                <div className="row">
+                  <input
+                    className="input"
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Stored encrypted in OS keychain"
+                  />
+                  {llmConfig.hasApiKey && llmConfig.protocol === protocol && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        const saved = await call<LLMConfigView>("omnitask:llm:save", {
+                          protocol,
+                          baseUrl,
+                          model,
+                          clearApiKey: true,
+                        });
+                        onSaveLlmConfig(saved);
+                        setStatusMsg("Saved API key removed.");
+                      }}
+                    >
+                      Clear key
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -165,6 +184,23 @@ export function SettingsView({
               <button className="btn btn-primary btn-sm" onClick={saveProvider}>Save</button>
               {statusMsg && <span className="small dim">{statusMsg}</span>}
             </div>
+
+            {models.length > 0 && (
+              <div className="field">
+                <label>Available models (click to select)</label>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 120, overflowY: "auto" }}>
+                  {models.slice(0, 24).map((m) => (
+                    <button
+                      key={m}
+                      className={`btn btn-sm ${model === m ? "btn-primary" : ""}`}
+                      onClick={() => setModel(m)}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid-2">
@@ -199,7 +235,9 @@ export function SettingsView({
               <div className="small muted">
                 {audioStatus.mode === "local-whisper"
                   ? "Local loopback speech server active."
-                  : "Using built-in microphone dictation."}
+                  : audioStatus.mode === "windows-offline-speech"
+                    ? "Offline Windows voice dictation ready."
+                    : "Using built-in microphone dictation."}
               </div>
               <div className="field">
                 <label>OmniBar shortcut</label>

@@ -179,6 +179,7 @@ function createSkillCompiler({ llm, memory } = {}) {
     memory.addMessage(jobId, { role: "user", kind: "teaching", content: text });
 
     let compiled = null;
+    let llmError = "";
     if (llm && llmConfig?.protocol && llmConfig?.model) {
       const existingRules = memory.listRules(jobId);
       const history = memory
@@ -200,6 +201,7 @@ function createSkillCompiler({ llm, memory } = {}) {
           ...llmConfig,
           jsonMode: true,
           temperature: 0.2,
+          maxRetries: 1,
           messages: [
             { role: "system", content: COMPILER_SYSTEM_PROMPT },
             { role: "user", content: prompt },
@@ -222,15 +224,22 @@ function createSkillCompiler({ llm, memory } = {}) {
               parsed.assistantReply || "Updated the Living Skill Playbook.",
             ).trim(),
             usedFallback: false,
+            warning: "",
           };
+        } else {
+          llmError = "Model returned an unexpected format instead of a JSON playbook.";
         }
-      } catch {
-        // Fall back cleanly to deterministic structural compiler so offline teaching still works.
+      } catch (err) {
+        llmError = err?.message || "Model request failed.";
       }
     }
 
     if (!compiled) {
       compiled = fallbackCompile(job.playbook, text);
+      if (llmError) {
+        compiled.warning = llmError;
+        compiled.assistantReply = `Model endpoint failed (${llmError}). Saved a basic draft playbook so your instruction wasn't lost — retry or pick another model in Settings.`;
+      }
     }
 
     const updatedRules = [];
@@ -261,6 +270,7 @@ function createSkillCompiler({ llm, memory } = {}) {
         addedRules: updatedRules.length,
         stageCount: updatedJob.playbook.stages.length,
         usedFallback: compiled.usedFallback,
+        ...(compiled.warning ? { warning: compiled.warning } : {}),
       },
     });
 

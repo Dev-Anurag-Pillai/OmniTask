@@ -92,3 +92,24 @@ test("Coaching incidents permanently writes WHEN -> DO rules and export/import p
   assert.match(md, /Permanent Rules/);
   db.close();
 });
+
+test("Skill Compiler surfaces LLM endpoint failures clearly instead of failing silently", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const failingLlm = {
+    complete: async () => {
+      throw Error("Generative Vision protocol returned HTTP 503: Model overloaded.");
+    },
+  };
+  const compiler = createSkillCompiler({ llm: failingLlm, memory });
+  const job = memory.createJob({ name: "Untitled Job" });
+  const res = await compiler.compileTurn({
+    jobId: job.id,
+    instruction: "Open settings and verify display scale",
+    llmConfig: { protocol: "generative_vision", model: "busy-model" },
+  });
+  assert.equal(res.usedFallback, true);
+  assert.match(res.warning, /HTTP 503/);
+  assert.match(res.assistantReply, /HTTP 503/);
+  db.close();
+});

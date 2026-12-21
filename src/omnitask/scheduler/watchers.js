@@ -12,15 +12,25 @@ function safeCompareToken(provided, expected) {
 
 function createFolderWatcher({ directory, debounceMs = 1500, onTrigger }) {
   if (!directory || !fs.existsSync(directory)) return null;
+  // Normalize Windows 8.3 short names/casing to prevent libuv fs-event.c assertions.
+  let realDir = directory;
+  try {
+    realDir = fs.realpathSync.native ? fs.realpathSync.native(directory) : fs.realpathSync(directory);
+  } catch {
+    return null;
+  }
   let timer = null;
   let lastFile = "";
-  const watcher = fs.watch(directory, { recursive: false }, (eventType, filename) => {
+  const watcher = fs.watch(realDir, { recursive: false }, (eventType, filename) => {
     lastFile = filename ? String(filename) : "";
     clearTimeout(timer);
     timer = setTimeout(() => {
-      onTrigger({ eventType, filename: lastFile, directory });
+      onTrigger({ eventType, filename: lastFile, directory: realDir });
     }, debounceMs);
     timer.unref?.();
+  });
+  watcher.on("error", () => {
+    clearTimeout(timer);
   });
   return {
     close() {

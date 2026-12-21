@@ -240,11 +240,22 @@ function registerIpcHandlers({
     return motor.llm.listModels({ protocol, baseUrl, apiKey: key });
   });
 
-  // Audio
+  // Audio & offline Windows voice dictation
   handle("omnitask:audio:status", () => motor.audio.status());
   handle("omnitask:audio:transcribe", ({ wavDataUrl, language }) =>
     motor.audio.transcribeWav(wavDataUrl, { language }),
   );
+  handle("omnitask:audio:dictate-start", () => {
+    const started = motor.audio.startDictation({
+      onTranscript: (text, isFinal) => broadcast("omnitask:dictation", { type: "transcript", text, isFinal }),
+      onError: (message) => broadcast("omnitask:dictation", { type: "error", message }),
+      onEnd: () => broadcast("omnitask:dictation", { type: "end" }),
+    });
+    return { started };
+  });
+  handle("omnitask:audio:dictate-stop", () => {
+    return { stopped: motor.audio.stopDictation() };
+  });
 }
 
 module.exports = { registerIpcHandlers };

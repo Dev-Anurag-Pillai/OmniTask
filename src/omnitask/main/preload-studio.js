@@ -5,6 +5,7 @@ const ALLOWED_EVENTS = new Set([
   "omnitask:scheduler",
   "omnitask:recorder",
   "omnitask:interrupt",
+  "omnitask:dictation",
   "mark",
   "clear",
 ]);

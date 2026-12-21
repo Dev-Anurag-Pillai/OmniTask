@@ -48,6 +48,7 @@ function StudioApp() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [jobDetail, setJobDetail] = useState<JobDetailPayload | null>(null);
   const [liveSteps, setLiveSteps] = useState<RunStepRecord[]>([]);
+  const [liveStatus, setLiveStatus] = useState("");
   const [isRunning, setIsRunning] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [interruptBanner, setInterruptBanner] = useState<string | null>(null);
@@ -97,19 +98,25 @@ function StudioApp() {
         type: string;
         step?: RunStepRecord;
         reason?: string;
+        message?: string;
       };
       if (ev.type === "run_started") {
         setIsRunning(true);
         setLiveSteps([]);
+        setLiveStatus("Starting…");
         setInterruptBanner(null);
+      } else if (ev.type === "status" && ev.message) {
+        setLiveStatus(ev.message);
       } else if (ev.type === "step_completed" && ev.step) {
         setLiveSteps((prev) => [...prev, ev.step!]);
       } else if (ev.type === "run_finished") {
         setIsRunning(false);
+        setLiveStatus("");
         refreshAll().catch(() => {});
         if (selectedJobId) loadJobDetail(selectedJobId).catch(() => {});
       } else if (ev.type === "interrupt") {
         setIsRunning(false);
+        setLiveStatus("");
         setInterruptBanner(ev.reason || "Stopped by user (Esc).");
       }
     });
@@ -208,6 +215,7 @@ function StudioApp() {
           <JobWorkspace
             detail={jobDetail}
             liveSteps={liveSteps}
+            liveStatus={liveStatus}
             isRunning={isRunning}
             isRecording={isRecording}
             interruptBanner={interruptBanner}

@@ -93,3 +93,24 @@ test("Scheduler fires due schedules, chains downstream jobs, and respects master
   await scheduler.stop();
   db.close();
 });
+
+test("Folder watcher handles Windows temp paths cleanly without crashing", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { createFolderWatcher } = require("../src/omnitask/scheduler/watchers");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omnitask-fw-"));
+  let fired = false;
+  const watcher = createFolderWatcher({
+    directory: dir,
+    debounceMs: 80,
+    onTrigger: () => {
+      fired = true;
+    },
+  });
+  fs.writeFileSync(path.join(dir, "sample.txt"), "ok");
+  await new Promise((r) => setTimeout(r, 350));
+  watcher.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(fired, true);
+});

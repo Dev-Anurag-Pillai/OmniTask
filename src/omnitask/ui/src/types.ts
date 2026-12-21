@@ -159,7 +159,7 @@ export interface LLMConfigView {
 
 export interface AudioStatus {
   available: boolean;
-  mode: "local-whisper" | "web-speech-fallback";
+  mode: "local-whisper" | "windows-offline-speech" | "web-speech-fallback";
   endpoint: string;
   message: string;
 }

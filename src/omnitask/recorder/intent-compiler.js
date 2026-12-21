@@ -111,6 +111,7 @@ function createIntentCompiler({ llm, memory } = {}) {
     }));
 
     let compiled = null;
+    let llmError = "";
     if (llm && llmConfig?.protocol && llmConfig?.model) {
       const content = [
         {
@@ -131,6 +132,7 @@ function createIntentCompiler({ llm, memory } = {}) {
           ...llmConfig,
           jsonMode: true,
           temperature: 0.2,
+          maxRetries: 1,
           messages: [
             { role: "system", content: INTENT_SYSTEM_PROMPT },
             { role: "user", content },
@@ -143,9 +145,11 @@ function createIntentCompiler({ llm, memory } = {}) {
             stages: parsed.stages,
             adaptabilityNotes: Array.isArray(parsed.adaptabilityNotes) ? parsed.adaptabilityNotes : [],
           };
+        } else {
+          llmError = "Model returned an unexpected response while compiling the recording.";
         }
-      } catch {
-        // Fall back to deterministic semantic extraction.
+      } catch (err) {
+        llmError = err?.message || "Model request failed.";
       }
     }
 
@@ -162,11 +166,15 @@ function createIntentCompiler({ llm, memory } = {}) {
       playbook: merged,
     });
 
+    const summaryMsg = llmError
+      ? `Learned ${compiled.stages.length} stage(s) using local fallback (model error: ${llmError}).`
+      : `Learned ${compiled.stages.length} semantic stage(s) from your demonstration and merged them into "${updatedJob.name}".`;
+
     memory.addMessage(jobId, {
       role: "assistant",
       kind: "recording_summary",
-      content: `Learned ${compiled.stages.length} semantic stage(s) from your demonstration and merged them into "${updatedJob.name}".`,
-      metadata: { stageCount: compiled.stages.length },
+      content: summaryMsg,
+      metadata: { stageCount: compiled.stages.length, ...(llmError ? { warning: llmError } : {}) },
     });
 
     return { job: updatedJob, compiled };

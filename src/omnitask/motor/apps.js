@@ -2,6 +2,10 @@ const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
 const path = require("node:path");
 const { windowsApps, openWindowsApp } = require("../../../app/windows-apps");
+const { programs } = require("../../../app/commands");
+
+const SAFE_URI_SCHEMES =
+  /^(?:ms-settings|mailto|ms-clock|ms-calculator|microsoft\.windows\.camera|ms-photos|ms-windows-store|windowsdefender|ms-screenclip):[a-z0-9._/?=&%-]*$/i;
 
 let win32Bindings = null;
 
@@ -73,6 +77,7 @@ function listWindowsWin32() {
   const activeAddr = activeHandle ? win32.ffi.address(activeHandle).toString() : "";
   const windows = [];
 
+  // koffi 3.x requires ffi.pointer(Proto) when registering a callback.
   const cb = win32.ffi.register((hwnd) => {
     try {
       if (!win32.IsWindowVisible(hwnd)) return true;
@@ -112,7 +117,7 @@ function listWindowsWin32() {
       // Ignore transient/protected windows during enumeration.
     }
     return true;
-  }, win32.EnumWindowsProc);
+  }, win32.ffi.pointer(win32.EnumWindowsProc));
 
   try {
     win32.EnumWindows(cb, 0);
@@ -122,10 +127,29 @@ function listWindowsWin32() {
   return windows;
 }
 
+function resolveWindowsExecutable(target) {
+  if (!target) return null;
+  if (existsSync(target)) return target;
+  if (process.platform !== "win32") return null;
+  // Never allow path traversal for bare system executable lookups.
+  if (/[\\/]/.test(target)) return null;
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const candidates = [
+    path.join(sysRoot, "System32", target),
+    path.join(sysRoot, target),
+  ];
+  if (!/\.exe$/i.test(target)) {
+    candidates.push(path.join(sysRoot, "System32", `${target}.exe`));
+    candidates.push(path.join(sysRoot, `${target}.exe`));
+  }
+  return candidates.find((p) => existsSync(p)) || null;
+}
+
 function createAppsAdapter({
   listImpl,
   focusImpl,
   launchImpl,
+  openExternal,
   knownLauncher = openWindowsApp,
 } = {}) {
   async function listWindows() {
@@ -149,7 +173,8 @@ function createAppsAdapter({
     if (typeof target === "string") {
       match =
         windows.find((w) => w.id === target || w.handle === target) ||
-        windows.find((w) => w.title.toLowerCase().includes(target.toLowerCase()));
+        windows.find((w) => w.title.toLowerCase().includes(target.toLowerCase())) ||
+        windows.find((w) => (w.processName || "").toLowerCase().includes(target.toLowerCase()));
     } else if (target && typeof target === "object") {
       if (target.handle) {
         match = windows.find((w) => w.handle === String(target.handle));
@@ -166,6 +191,31 @@ function createAppsAdapter({
     return !!win32.SetForegroundWindow(ptr);
   }
 
+  async function launchUri(uri) {
+    if (!SAFE_URI_SCHEMES.test(uri)) {
+      throw Error(`URI scheme is not allowlisted: ${uri}`);
+    }
+    if (typeof openExternal === "function") {
+      await openExternal(uri);
+      return { launched: true, name: uri };
+    }
+    if (process.platform === "win32") {
+      const explorer = path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe");
+      const child = spawn(explorer, [uri], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      await new Promise((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      child.unref();
+      return { launched: true, name: uri };
+    }
+    throw Error("Unable to open system URI on this platform.");
+  }
+
   async function launchApp(target, args = []) {
     if (typeof target !== "string" || !target.trim()) {
       throw Error("Application target must be a non-empty string.");
@@ -177,18 +227,37 @@ function createAppsAdapter({
 
     if (launchImpl) return launchImpl(cleanTarget, safeArgs);
 
-    // Known app shorthand (fast path, no shell)
     const lower = cleanTarget.toLowerCase();
+
+    // 1. Allowlisted OS URI schemes (e.g. ms-settings:, ms-clock:, mailto:)
+    if (SAFE_URI_SCHEMES.test(cleanTarget)) {
+      return launchUri(cleanTarget);
+    }
+
+    // 2. General OS aliases mapped from app/commands.js (settings, calculator, notes, files, etc.)
+    if (process.platform === "win32" && Object.hasOwn(programs, lower) && programs[lower][1]) {
+      const mapped = programs[lower][1];
+      if (SAFE_URI_SCHEMES.test(mapped)) return launchUri(mapped);
+      const resolved = resolveWindowsExecutable(mapped);
+      if (resolved) return launchExecutable(resolved, safeArgs);
+    }
+
+    // 3. Standard installed Windows apps (chrome, edge, word, excel, vscode, whatsapp, teams)
     if (process.platform === "win32" && windowsApps.includes(lower) && safeArgs.length === 0) {
       const name = await knownLauncher(lower);
       return { launched: true, name: name || lower };
     }
 
-    // Generalized direct executable path launch (never via shell)
-    if (!existsSync(cleanTarget)) {
-      throw Error(`Executable not found: ${path.basename(cleanTarget)}`);
+    // 4. Direct executable path or Windows System32 binary (never via shell)
+    const exePath = resolveWindowsExecutable(cleanTarget);
+    if (!exePath) {
+      throw Error(`Application not found: ${path.basename(cleanTarget)}`);
     }
-    const child = spawn(cleanTarget, safeArgs, {
+    return launchExecutable(exePath, safeArgs);
+  }
+
+  async function launchExecutable(exePath, safeArgs) {
+    const child = spawn(exePath, safeArgs, {
       detached: true,
       stdio: "ignore",
       shell: false,
@@ -199,10 +268,10 @@ function createAppsAdapter({
       child.once("error", reject);
     });
     child.unref();
-    return { launched: true, name: path.basename(cleanTarget) };
+    return { launched: true, name: path.basename(exePath) };
   }
 
   return { listWindows, getActiveWindow, focusWindow, launchApp };
 }
 
-module.exports = { createAppsAdapter };
+module.exports = { createAppsAdapter, listWindowsWin32 };

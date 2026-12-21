@@ -99,10 +99,14 @@ function startWin32InputHook(onEvent) {
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-Command", WIN32_HOOK_SCRIPT],
     {
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     },
   );
+  child.stderr.on("data", (chunk) => {
+    const text = chunk.toString("utf8").trim();
+    if (text) console.error("[OmniTask Recorder]", text.slice(0, 300));
+  });
   let buf = "";
   child.stdout.on("data", (chunk) => {
     buf += chunk.toString("utf8");

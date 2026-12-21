@@ -1,9 +1,12 @@
+const { setTimeout: delay } = require("node:timers/promises");
 const {
   getProtocol,
   listProtocols,
   validateBaseUrl,
   isLocalModelName,
 } = require("./protocols");
+
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
 function redactError(message, apiKey) {
   let out = String(message || "Request failed.");
@@ -35,6 +38,75 @@ function combineSignal(externalSignal, timeoutMs = 90000) {
   const signals = [AbortSignal.timeout(timeoutMs)];
   if (externalSignal) signals.push(externalSignal);
   return AbortSignal.any(signals);
+}
+
+async function readApiErrorDetail(res, apiKey) {
+  try {
+    const raw = await res.text();
+    if (!raw) return "";
+    try {
+      const parsed = JSON.parse(raw);
+      const msg =
+        parsed?.error?.message ||
+        parsed?.message ||
+        (Array.isArray(parsed?.error) ? parsed.error[0]?.message : "") ||
+        parsed?.detail ||
+        "";
+      if (msg) return redactError(msg, apiKey).slice(0, 220);
+    } catch {
+      // Plain text error body
+    }
+    return redactError(raw.replace(/\s+/g, " ").trim(), apiKey).slice(0, 220);
+  } catch {
+    return "";
+  }
+}
+
+function getRetryDelayMs(res, attempt) {
+  const after = res?.headers?.get?.("retry-after");
+  if (after) {
+    const secs = Number(after);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(15_000, secs * 1000);
+    const parsed = Date.parse(after);
+    if (!Number.isNaN(parsed) && parsed > Date.now()) {
+      return Math.min(15_000, parsed - Date.now());
+    }
+  }
+  return Math.min(8000, 1200 * Math.pow(2, attempt));
+}
+
+async function fetchWithRetry(request, url, init, { maxRetries = 2, signal, onRetry, wait = delay } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await request(url, init);
+      if (res.ok || !RETRYABLE_STATUS.has(res.status) || attempt >= maxRetries) {
+        return res;
+      }
+      const waitMs = getRetryDelayMs(res, attempt);
+      const detail = await readApiErrorDetail(res);
+      onRetry?.({
+        attempt: attempt + 1,
+        maxRetries,
+        status: res.status,
+        waitMs,
+        detail,
+      });
+      await wait(waitMs, undefined, { signal });
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError" || attempt >= maxRetries) {
+        throw error;
+      }
+      const waitMs = Math.min(6000, 1000 * Math.pow(2, attempt));
+      onRetry?.({
+        attempt: attempt + 1,
+        maxRetries,
+        status: 0,
+        waitMs,
+        detail: error.message || "Transient network error",
+      });
+      await wait(waitMs, undefined, { signal });
+    }
+  }
 }
 
 // Convert unified LLMRequest messages into standard Messages Protocol format.
@@ -86,7 +158,9 @@ function toMessagesProtocolPayload(req) {
           }
         }
       }
-      messages.push({ role: msg.role === "assistant" ? "assistant" : "user", content: blocks });
+      if (blocks.length) {
+        messages.push({ role: msg.role === "assistant" ? "assistant" : "user", content: blocks });
+      }
     } else {
       messages.push({
         role: msg.role === "assistant" ? "assistant" : "user",
@@ -128,8 +202,8 @@ function toGenerativeVisionPayload(req) {
     const parts = [];
     if (Array.isArray(msg.content)) {
       for (const part of msg.content) {
-        if (part.type === "text") {
-          parts.push({ text: String(part.text || "") });
+        if (part.type === "text" && part.text) {
+          parts.push({ text: String(part.text) });
         } else if (part.type === "image_url" && part.image_url?.url) {
           const img = parseDataUrl(part.image_url.url);
           if (img) {
@@ -139,10 +213,10 @@ function toGenerativeVisionPayload(req) {
           }
         }
       }
-    } else {
-      parts.push({ text: String(msg.content || "") });
+    } else if (msg.content != null && String(msg.content).length > 0) {
+      parts.push({ text: String(msg.content) });
     }
-    contents.push({ role, parts });
+    if (parts.length) contents.push({ role, parts });
   }
 
   const payload = { contents };
@@ -168,7 +242,6 @@ function toGenerativeVisionPayload(req) {
   return payload;
 }
 
-// Convert unified LLMRequest messages into Ollama /api/chat payload.
 function toOllamaPayload(req) {
   const messages = (req.messages || []).map((msg) => {
     if (!Array.isArray(msg.content)) {
@@ -234,13 +307,13 @@ function toChatCompletionsPayload(req) {
   return payload;
 }
 
-function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
+function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = delay } = {}) {
   async function listModels(config = {}) {
     const merged = { ...defaultConfig(), ...config };
     const proto = getProtocol(merged.protocol);
     if (!proto) throw Error(`Unsupported protocol: ${merged.protocol}`);
     const baseUrl = validateBaseUrl(proto.id, merged.baseUrl);
-    const signal = combineSignal(merged.signal, 8000);
+    const signal = combineSignal(merged.signal, 10000);
 
     try {
       if (proto.id === "ollama") {
@@ -249,7 +322,10 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
           redirect: "error",
           signal,
         });
-        if (!res.ok) throw Error(`Ollama endpoint returned HTTP ${res.status}.`);
+        if (!res.ok) {
+          const detail = await readApiErrorDetail(res);
+          throw Error(`Ollama endpoint returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+        }
         const data = await res.json();
         const models = Array.isArray(data?.models) ? data.models : [];
         return models
@@ -266,20 +342,24 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
 
       if (proto.id === "generative_vision") {
         const key = String(merged.apiKey || "").trim();
-        const url = key
-          ? `${baseUrl}/models`
-          : `${baseUrl}/models`;
-        const res = await request(url, {
+        const res = await request(`${baseUrl}/models`, {
           method: "GET",
           redirect: "error",
           signal,
           headers: key ? { "x-goog-api-key": key } : {},
         });
-        if (!res.ok) throw Error(`Generative Vision endpoint returned HTTP ${res.status}.`);
+        if (!res.ok) {
+          const detail = await readApiErrorDetail(res, key);
+          throw Error(`Generative Vision endpoint returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+        }
         const data = await res.json();
         return (Array.isArray(data?.models) ? data.models : [])
+          .filter((m) => {
+            const methods = m?.supportedGenerationMethods;
+            return !Array.isArray(methods) || methods.includes("generateContent");
+          })
           .map((m) => String(m?.name || "").replace(/^models\//, ""))
-          .filter(Boolean);
+          .filter((id) => id && !/embedding|imagen|veo|tts|aqa/i.test(id));
       }
 
       if (proto.id === "messages") {
@@ -293,14 +373,16 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
             "anthropic-version": "2023-06-01",
           },
         });
-        if (!res.ok) throw Error(`Messages endpoint returned HTTP ${res.status}.`);
+        if (!res.ok) {
+          const detail = await readApiErrorDetail(res, key);
+          throw Error(`Messages endpoint returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+        }
         const data = await res.json();
         return (Array.isArray(data?.data) ? data.data : [])
           .map((m) => m?.id)
           .filter((id) => typeof id === "string" && id.length > 0);
       }
 
-      // lmstudio, local_gguf, chat_completions, custom_rest
       const key = String(merged.apiKey || "").trim();
       const res = await request(`${baseUrl}/models`, {
         method: "GET",
@@ -308,7 +390,10 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
         signal,
         headers: key ? { Authorization: `Bearer ${key}` } : {},
       });
-      if (!res.ok) throw Error(`${proto.label} returned HTTP ${res.status}.`);
+      if (!res.ok) {
+        const detail = await readApiErrorDetail(res, key);
+        throw Error(`${proto.label} returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+      }
       const data = await res.json();
       return (Array.isArray(data?.data) ? data.data : [])
         .map((m) => m?.id)
@@ -334,17 +419,31 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
 
     const signal = combineSignal(merged.signal, merged.timeoutMs || 90000);
     const apiKey = String(merged.apiKey || "").trim();
+    const retryOpts = {
+      maxRetries: merged.maxRetries ?? 2,
+      signal,
+      onRetry: merged.onRetry,
+      wait,
+    };
 
     try {
       if (proto.id === "ollama") {
-        const res = await request(`${baseUrl}/api/chat`, {
-          method: "POST",
-          redirect: "error",
-          signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(toOllamaPayload({ ...merged, model })),
-        });
-        if (!res.ok) throw Error(`Ollama returned HTTP ${res.status}.`);
+        const res = await fetchWithRetry(
+          request,
+          `${baseUrl}/api/chat`,
+          {
+            method: "POST",
+            redirect: "error",
+            signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(toOllamaPayload({ ...merged, model })),
+          },
+          retryOpts,
+        );
+        if (!res.ok) {
+          const detail = await readApiErrorDetail(res);
+          throw Error(`Ollama returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+        }
         const data = await res.json();
         const message = data?.message || {};
         const toolCalls = Array.isArray(message.tool_calls)
@@ -366,18 +465,26 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
       }
 
       if (proto.id === "messages") {
-        const res = await request(`${baseUrl}/messages`, {
-          method: "POST",
-          redirect: "error",
-          signal,
-          headers: {
-            "Content-Type": "application/json",
-            "x-api-key": apiKey,
-            "anthropic-version": "2023-06-01",
+        const res = await fetchWithRetry(
+          request,
+          `${baseUrl}/messages`,
+          {
+            method: "POST",
+            redirect: "error",
+            signal,
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-key": apiKey,
+              "anthropic-version": "2023-06-01",
+            },
+            body: JSON.stringify(toMessagesProtocolPayload({ ...merged, model })),
           },
-          body: JSON.stringify(toMessagesProtocolPayload({ ...merged, model })),
-        });
-        if (!res.ok) throw Error(`Messages protocol returned HTTP ${res.status}.`);
+          retryOpts,
+        );
+        if (!res.ok) {
+          const detail = await readApiErrorDetail(res, apiKey);
+          throw Error(`Messages protocol returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+        }
         const data = await res.json();
         const blocks = Array.isArray(data?.content) ? data.content : [];
         const text = blocks
@@ -404,18 +511,30 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
 
       if (proto.id === "generative_vision") {
         const target = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
-        const res = await request(target, {
-          method: "POST",
-          redirect: "error",
-          signal,
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
+        const res = await fetchWithRetry(
+          request,
+          target,
+          {
+            method: "POST",
+            redirect: "error",
+            signal,
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: JSON.stringify(toGenerativeVisionPayload({ ...merged, model })),
           },
-          body: JSON.stringify(toGenerativeVisionPayload({ ...merged, model })),
-        });
+          retryOpts,
+        );
         if (!res.ok) {
-          throw Error(`Generative Vision protocol returned HTTP ${res.status}.`);
+          const detail = await readApiErrorDetail(res, apiKey);
+          const hint =
+            res.status === 503
+              ? " The selected model may be overloaded — try again or choose another model in Settings."
+              : "";
+          throw Error(
+            `Generative Vision protocol returned HTTP ${res.status}${detail ? `: ${detail}` : "."}${hint}`,
+          );
         }
         const data = await res.json();
         const parts = data?.candidates?.[0]?.content?.parts || [];
@@ -441,25 +560,30 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
         };
       }
 
-      // chat_completions, lmstudio, local_gguf, custom_rest
       const endpoint = baseUrl.endsWith("/chat/completions")
         ? baseUrl
         : `${baseUrl}/chat/completions`;
-      const res = await request(endpoint, {
-        method: "POST",
-        redirect: "error",
-        signal,
-        headers: {
-          "Content-Type": "application/json",
-          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-          "X-Title": "OmniTask",
+      const res = await fetchWithRetry(
+        request,
+        endpoint,
+        {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            "Content-Type": "application/json",
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+            "X-Title": "OmniTask",
+          },
+          body: JSON.stringify(toChatCompletionsPayload({ ...merged, model })),
         },
-        body: JSON.stringify(toChatCompletionsPayload({ ...merged, model })),
-      });
+        retryOpts,
+      );
       if (!res.ok) {
-        if (res.status === 401) throw Error(`Unauthorized API key for ${proto.label}.`);
-        if (res.status === 429) throw Error(`Rate limit reached for ${proto.label}.`);
-        throw Error(`${proto.label} returned HTTP ${res.status}.`);
+        const detail = await readApiErrorDetail(res, apiKey);
+        if (res.status === 401) throw Error(`Unauthorized API key for ${proto.label}${detail ? `: ${detail}` : "."}`);
+        if (res.status === 429) throw Error(`Rate limit reached for ${proto.label}${detail ? `: ${detail}` : "."}`);
+        throw Error(`${proto.label} returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
       }
       const data = await res.json();
       const message = data?.choices?.[0]?.message || {};
@@ -487,6 +611,13 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
   async function testConnection(config = {}) {
     try {
       const models = await listModels(config);
+      if (config.model && models.length && !models.includes(config.model)) {
+        return {
+          ok: true,
+          message: `Connected (${models.length} models found). Note: "${config.model}" was not listed by this endpoint.`,
+          models,
+        };
+      }
       return {
         ok: true,
         message: models.length
@@ -509,6 +640,7 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}) } = {}) {
 module.exports = {
   createLLMRouter,
   redactError,
+  fetchWithRetry,
   toMessagesProtocolPayload,
   toGenerativeVisionPayload,
   toOllamaPayload,
