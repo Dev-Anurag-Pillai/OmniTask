@@ -13,6 +13,10 @@ const roles = new Set([
   "checkbox",
   "menuitem",
   "switch",
+  "edit",
+  "combobox",
+  "listitem",
+  "treeitem",
 ]);
 const cleanName = (name) =>
   typeof name === "string" &&

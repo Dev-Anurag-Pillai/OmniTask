@@ -82,19 +82,18 @@ function createStageTracker(playbook) {
   }
 
   function formatChecklist() {
-    if (!stages.length) return "(no discrete stages defined — complete the overall goal)";
+    if (!stages.length) return "(no discrete stages defined)";
     const curIdx = currentIndex();
     return stages
       .map((s, i) => {
         const id = stageIds[i];
-        const marker = completedIds.has(id) ? "[x]" : i === curIdx ? "[→]" : "[ ]";
-        const bits = [`${marker} Stage ${i + 1}/${stages.length} (${id}): ${s.title || `Stage ${i + 1}`}`];
+        if (completedIds.has(id)) return `[x] ${i + 1}. ${s.title || `Stage ${i + 1}`}`;
         if (i === curIdx) {
-          if (s.intent) bits.push(`    Intent: ${s.intent}`);
-          if (s.guidance && s.guidance !== s.intent) bits.push(`    Guidance: ${s.guidance}`);
-          if (s.verifyCondition) bits.push(`    Verify: ${s.verifyCondition}`);
+          const hint = s.verifyCondition ? ` (verify: ${s.verifyCondition.slice(0, 90)})` : "";
+          const guide = s.guidance && s.guidance !== s.title ? ` — ${s.guidance.slice(0, 120)}` : "";
+          return `[→] ${i + 1}/${stages.length} (${id}): ${s.title || `Stage ${i + 1}`}${guide}${hint}`;
         }
-        return bits.join("\n");
+        return `[ ] ${i + 1} (${id}): ${s.title || `Stage ${i + 1}`}`;
       })
       .join("\n");
   }

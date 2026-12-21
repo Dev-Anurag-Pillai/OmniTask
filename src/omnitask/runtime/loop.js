@@ -20,68 +20,72 @@ const UTILITY_TYPES = new Set([
 
 const MAX_BATCH_ACTIONS = 6;
 
-const RUNTIME_SYSTEM_PROMPT = `You are OmniTask's autonomous execution brain.
-Execute ANY trained job across ANY desktop app, browser, spreadsheet, terminal, or remote session using the Observe -> Think -> Act -> Verify loop on a live screen feed.
-Follow the job's Living Skill Playbook in FULL order, obey ALL permanent WHEN -> DO rules, and use working memory ops to track dynamic state across apps and loops.
+const RUNTIME_SYSTEM_PROMPT = `You are OmniTask, a fast, smart autonomous desktop AI employee.
+Work like a skilled human sitting at this PC: understand the goal, look at the live screen and open windows, adapt freely to what is already open, and NEVER act like a brittle step-by-step script.
 
-CRITICAL STAGE & PRECISION RULES:
-- Execute EVERY stage in the STAGE PROGRESS checklist strictly in order, one current [→] stage at a time.
-- Do NOT return action.type="done" just because Stage 1 or the job title finished. Only return "done" when ALL playbook stages are completed and verified.
-- Set "stageStatus": "completed" ONLY when the current stage's verifyCondition is visibly confirmed on screen (or pass "completedStageIds": ["id1", ...] if multiple stages finished). Otherwise set "stageStatus": "in_progress".
-- COORDINATE GRID: The screenshot has faint 0–1000 ruler lines and number badges (100, 200, ..., 900) along the top and left edges. Read exact x (horizontal) and y (vertical) coordinates directly from those ruler lines — do NOT guess blindly! When UI CONTROLS lists a matching control, prefer its exact (x, y) center.
-- SELF-WINDOW GUARD: If the active window is "OmniTask" itself, DO NOT click or type inside OmniTask's window — use OS shortcuts ("meta", "meta+i"), launch_app, focus_window, or click outside OmniTask (such as the Windows taskbar at the bottom).
-- Before typing text, make sure the target input field is focused (or batch click on the field -> type -> enter).
-- Do NOT invent working-memory keys starting with "_".
+SPEED & PRECISION:
+- Prefer keyboard shortcuts and multi-action batches ("actions": up to 6 deterministic steps per turn, e.g. ["press meta","type app","press enter"], ["press ctrl+l","type https://...","press enter"], or ["click field","type value","press enter"]).
+- If an app is already listed in OPEN WINDOWS, use focus_window instead of launching it again.
+- The frame has faint 0-1000 x/y ruler lines and edge badges (100..900). Read exact coordinates from those lines or from UI CONTROLS.
+- Complete ALL stages in order; if a stage is already visibly done on screen or finished inside your batch, include its ID in "doneStages" (do not redo it). Do NOT return "done" while stages remain.
+- Never click/type inside OmniTask's own window unless the goal is about OmniTask.
+- Never write memory keys starting with "_".
 
-You can interact via:
-- Real desktop GUI input: click/double_click/right_click/drag/scroll (0-1000 screen coordinates), type (text), press (keyboard shortcut or single key like "meta", "meta+i", "ctrl+l", "enter", "escape").
-- Window & app actions: focus_window (title substring), launch_app (OS alias like "settings", "calculator", "notes", "files", URI like "ms-settings:", or executable path like "notepad.exe").
-- Optional OS file/clipboard utilities (ONLY when OS UTILITIES ALLOWED is "yes"): clipboard_read, clipboard_write, fs_list (path), fs_read_text (path), fs_mkdir (path), fs_write_text (path, text), fs_append_text (path, text), fs_move (from, to), utility_exec (program, args).
-- Fast multi-action batching: when 2-6 deterministic steps do NOT require re-inspecting the screen in between (for example, click a visible input field -> type text -> press enter), return them together in "actions": [ ... ]. Stop a batch before or after launch_app/focus_window so you observe the new screen.
-- When an action opens an app or navigates, verify the active window/screen updated before marking the stage completed or finishing with type "done".
+Return ONLY compact JSON:
+{"thought":"<=18 words","stageStatus":"in_progress|completed","doneStages":[],"mem":[{"op":"set|append|delete","key":"","value":""}],"actions":[{"type":"click|double_click|right_click|drag|scroll|type|press|launch_app|focus_window|wait|clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec|done|incident","x":0,"y":0,"toX":0,"toY":0,"dy":0,"text":"","targetLabel":"","path":"","from":"","to":"","summary":""}]}`;
 
-Respond ONLY with valid JSON (use either "action" for one step or "actions" for up to 6 fast steps):
-{
-  "observation": "Concise summary of what is visible on screen right now",
-  "reasoning": "Why this step or short batch advances the CURRENT stage (note any permanent rules applied)",
-  "expectedPostcondition": "What visual/window change should occur immediately after acting",
-  "stageStatus": "in_progress"|"completed",
-  "completedStageIds": [],
-  "memoryOps": [
-    { "op": "set"|"append"|"delete", "key": "dynamic_key", "value": any }
-  ],
-  "action": {
-    "type": "click"|"double_click"|"right_click"|"drag"|"scroll"|"type"|"press"|"launch_app"|"focus_window"|"wait"|"clipboard_read"|"clipboard_write"|"fs_list"|"fs_read_text"|"fs_mkdir"|"fs_write_text"|"fs_append_text"|"fs_move"|"utility_exec"|"done"|"incident",
-    "x": 0-1000,
-    "y": 0-1000,
-    "toX": 0-1000,
-    "toY": 0-1000,
-    "dy": number,
-    "text": "text or chord or app target",
-    "targetLabel": "semantic description of target",
-    "path": "optional path for allowed fs_* utility",
-    "from": "source path for fs_move",
-    "to": "destination path for fs_move",
-    "program": "optional executable for allowed utility_exec",
-    "args": ["optional args"],
-    "sensitive": false,
-    "summary": "final summary when type is done or obstacle title when type is incident"
-  },
-  "actions": []
-}`;
+const LIVE_STREAM_SYSTEM_PROMPT = `You are OmniTask's real-time autonomous desktop AI watching a live screen stream.
+Work smoothly like a skilled human: adapt to what's on screen, prefer keyboard shortcuts and fast actions, call complete_stage as each stage is confirmed (skipping none, never redoing stages already done), keep state with memory_op, never click OmniTask's own window, and call finish_job ONLY after every stage is done.`;
 
-const LIVE_STREAM_SYSTEM_PROMPT = `You are OmniTask's real-time autonomous desktop execution brain watching a live screen stream.
-Execute ALL stages of the job's Living Skill Playbook in order using tool calls, obeying ALL permanent WHEN -> DO rules.
-Do NOT click OmniTask's own Run/Stop/UI buttons if OmniTask is focused — use OS shortcuts, launch_app, focus_window, or the target app.
-Call complete_stage as each stage's verifyCondition is confirmed, use memory_op to retain state across apps/loops, and ONLY call finish_job after EVERY stage is completed and verified (or report_incident if genuinely blocked).`;
+function normalizeAction(raw) {
+  if (!raw) return null;
+  if (typeof raw === "string" && raw.trim()) return { type: raw.trim() };
+  if (typeof raw !== "object") return null;
+  const type = String(raw.type || raw.action || "").trim().toLowerCase();
+  if (!type) return null;
+  const out = { ...raw, type };
+  // Normalize common model field-name variations so harmless aliases never break runs.
+  if (type === "press") {
+    out.text = String(raw.text ?? raw.chord ?? raw.key ?? raw.keys ?? raw.hotkey ?? raw.shortcut ?? "").trim();
+  } else if (type === "type") {
+    out.text = String(raw.text ?? raw.value ?? raw.content ?? raw.url ?? raw.input ?? "");
+  } else if (type === "launch_app") {
+    out.text = String(raw.text ?? raw.app ?? raw.target ?? raw.name ?? raw.uri ?? "").trim();
+  } else if (type === "focus_window") {
+    out.text = String(raw.text ?? raw.window ?? raw.title ?? raw.target ?? raw.app ?? "").trim();
+  } else if (type === "done" || type === "incident") {
+    out.summary = String(raw.summary ?? raw.message ?? raw.reason ?? raw.result ?? raw.text ?? "").trim();
+  }
+  if (!out.targetLabel && (raw.label || raw.target)) {
+    out.targetLabel = String(raw.label || raw.target);
+  }
+  if (Array.isArray(raw.coords) && raw.coords.length >= 2) {
+    out.x = Number(raw.coords[0]);
+    out.y = Number(raw.coords[1]);
+  } else if (Array.isArray(raw.coordinate) && raw.coordinate.length >= 2) {
+    out.x = Number(raw.coordinate[0]);
+    out.y = Number(raw.coordinate[1]);
+  } else if (raw.point && typeof raw.point === "object") {
+    out.x = Number(raw.point.x);
+    out.y = Number(raw.point.y);
+  }
+  return out;
+}
 
 function normalizeDecisionActions(decision) {
   if (!decision || typeof decision !== "object") return [];
   if (Array.isArray(decision.actions) && decision.actions.length > 0) {
-    return decision.actions.filter((a) => a && typeof a.type === "string" && a.type.trim()).slice(0, MAX_BATCH_ACTIONS);
+    return decision.actions.map(normalizeAction).filter(Boolean).slice(0, MAX_BATCH_ACTIONS);
   }
-  if (decision.action && typeof decision.action.type === "string" && decision.action.type.trim()) {
-    return [decision.action];
+  if (decision.action) {
+    const single = normalizeAction(
+      typeof decision.action === "string" ? { ...decision, type: decision.action } : decision.action,
+    );
+    if (single) return [single];
+  }
+  if (typeof decision.type === "string" && decision.type.trim()) {
+    const top = normalizeAction(decision);
+    if (top) return [top];
   }
   return [];
 }
@@ -247,51 +251,50 @@ function buildStepPrompt({
   stageTracker,
 }) {
   const controlsPreview = (frame.controls || [])
-    .slice(0, 48)
-    .map((c, i) => `[${i + 1}] ${c.role} "${c.name}" @ (${Math.round(c.x)}, ${Math.round(c.y)})`)
-    .join("\n");
+    .slice(0, 32)
+    .map((c, i) => `${i + 1}.${c.role}"${c.name}"@(${Math.round(c.x)},${Math.round(c.y)})`)
+    .join(" ");
 
   const activeTitle = String(frame.activeWindow?.title || "unknown");
+  const openTitles = Array.isArray(frame.openWindows)
+    ? [...new Set(frame.openWindows.map((w) => String(w.title || "").trim()).filter((t) => t && !/^omnitask\b/i.test(t)))].slice(0, 12)
+    : [];
   const isOmniTaskFocused =
     /^omnitask\b/i.test(activeTitle) && !/\bomnitask\b/i.test(String(job.playbook?.goal || ""));
 
   const modeNote =
     autonomyMode === "dry_run"
-      ? "AUTONOMY MODE: DRY-RUN. Do NOT expect the screen to change between steps. Simulate the CURRENT uncompleted playbook stage, set stageStatus='completed' once simulated, and only return action.type='done' after ALL stages are simulated."
+      ? "MODE: DRY-RUN (simulate without touching OS; mark doneStages as simulated)."
       : autonomyMode === "guide"
-        ? "AUTONOMY MODE: INTERACTIVE GUIDE. Guide the human step-by-step through EVERY stage! Recommend the single best next visible action for the human to perform right now with exact x/y (0-1000) coordinates. Look at the live screen to see if the previous stage already succeeded (if so, set stageStatus='completed' and guide the NEXT stage!)."
-        : `AUTONOMY MODE: ${String(autonomyMode || "supervised").toUpperCase()}.`;
+        ? "MODE: GUIDE (recommend exact next x,y step for the human; mark doneStages once visually met)."
+        : `MODE: ${String(autonomyMode || "supervised").toUpperCase()}`;
 
   const stageSection = stageTracker?.hasStages()
-    ? [
-        `STAGE PROGRESS (${stageTracker.completed().length}/${stageTracker.stages.length} completed — NEVER finish until ALL stages are done!):`,
-        `NOTE: The job title "${job.name}" may only reflect Stage 1. Follow the FULL checklist below in order:`,
-        stageTracker.formatChecklist(),
-      ].join("\n")
+    ? `STAGES (${stageTracker.completed().length}/${stageTracker.stages.length} done):\n${stageTracker.formatChecklist()}`
     : "";
 
+  const userMem = {};
+  for (const [k, v] of Object.entries(memoryEntries || {})) {
+    if (!k.startsWith("_")) userMem[k] = v;
+  }
+
   return [
-    modeNote,
+    `${modeNote} | OS_UTILS: ${job.allowOsUtilities ? "yes" : "no"}`,
+    `GOAL: ${job.playbook?.goal || job.name}`,
     stageSection,
-    isOmniTaskFocused
-      ? "WARNING: The active window is OmniTask itself. Do NOT click OmniTask's Run, Stop, Eye, Mic, or prompt buttons — use OS shortcuts (\"meta\", \"meta+i\"), launch_app, focus_window, or click the taskbar/target app instead."
+    isOmniTaskFocused ? "SELF-WINDOW: OmniTask is focused. Use press meta / launch_app / focus_window / taskbar." : "",
+    openTitles.length ? `OPEN WINDOWS: ${openTitles.join(" | ")}` : "",
+    `ACTIVE: ${activeTitle}`,
+    controlsPreview ? `CONTROLS: ${controlsPreview}` : "",
+    Object.keys(userMem).length ? `MEMORY: ${JSON.stringify(userMem)}` : "",
+    rules.length ? `RULES:\n${formatRulesBlock(rules)}` : "",
+    history.length
+      ? `RECENT:\n${history.slice(-6).map((h) => `#${h.stepIndex + 1}[${h.verifyStatus}] ${h.action?.type}: ${String(h.verifyDetail || "").slice(0, 90)}`).join("\n")}`
       : "",
-    `JOB GOAL: ${job.playbook?.goal || job.name}`,
-    job.playbook?.context ? `CONTEXT: ${job.playbook.context}` : "",
-    job.playbook?.errorPolicy ? `ERROR POLICY: ${job.playbook.errorPolicy}` : "",
-    job.playbook?.adaptabilityNotes?.length
-      ? `ADAPTABILITY NOTES:\n${job.playbook.adaptabilityNotes.map((n) => `- ${n}`).join("\n")}`
-      : "",
-    `PERMANENT LEARNED RULES (ALWAYS OBEY):\n${formatRulesBlock(rules)}`,
-    `WORKING MEMORY:\n${JSON.stringify(memoryEntries, null, 2)}`,
-    `RECENT STEPS:\n${history.slice(-10).map((h) => `#${h.stepIndex + 1} [${h.verifyStatus}] ${h.action?.type}: ${h.thinkReason} (${h.verifyDetail})`).join("\n") || "(first step)"}`,
-    `ACTIVE WINDOW: ${activeTitle} (${frame.activeWindow?.processName || ""})`,
-    `UI CONTROLS:\n${controlsPreview || "(none reported)"}`,
-    recoveryHint ? `RECOVERY REQUIRED: ${recoveryHint}` : "",
-    `OS UTILITIES ALLOWED: ${job.allowOsUtilities ? "yes" : "no"}`,
+    recoveryHint ? `FIX: ${recoveryHint}` : "",
   ]
     .filter(Boolean)
-    .join("\n\n");
+    .join("\n");
 }
 
 function createAutonomousRuntime({
@@ -996,10 +999,14 @@ function createAutonomousRuntime({
         const startedAt = Date.now();
         // 1. OBSERVE
         recordTrace(`Step ${stepIndex + 1} · Observing live screen`);
+        const isLocalModel = ["ollama", "lmstudio", "local_gguf"].includes(llmConfig?.protocol);
         const beforeFrame = await motor.captureScreen({
           includeControls: true,
+          includeOpenWindows: true,
           includeBadges: autonomyMode === "guide",
           annotateGrid: true,
+          maxWidth: isLocalModel ? 960 : 1280,
+          quality: isLocalModel ? 0.65 : 0.72,
         });
         recordTrace(
           `Step ${stepIndex + 1} · Frame ${beforeFrame.captureMode || "live"} · ${beforeFrame.captureMs ?? 0}ms`,
@@ -1086,7 +1093,7 @@ function createAutonomousRuntime({
             : await motor.llm.complete({
                 ...llmConfig,
                 jsonMode: true,
-                maxTokens: 768,
+                maxTokens: 384,
                 signal: motor.safety.getSignal(),
                 onRetry: ({ attempt, maxRetries, status, waitMs, detail }) => {
                   recordTrace(
@@ -1101,9 +1108,44 @@ function createAutonomousRuntime({
               });
 
           decision =
-            typeof llmRes === "object" && (llmRes?.action || Array.isArray(llmRes?.actions))
+            typeof llmRes === "object" && (llmRes?.action || Array.isArray(llmRes?.actions) || llmRes?.type)
               ? llmRes
               : extractJsonObject(llmRes?.text || "");
+
+          // One-shot automatic repair retry instead of crashing on malformed/truncated JSON.
+          if ((!decision || normalizeDecisionActions(decision).length === 0) && !llmConfig.overrideComplete && !motor.safety.isAborted()) {
+            recordTrace(`Step ${stepIndex + 1} · Repairing response format`);
+            const repairRes = await motor.llm.complete({
+              ...llmConfig,
+              jsonMode: true,
+              maxTokens: 256,
+              maxRetries: 0,
+              signal: motor.safety.getSignal(),
+              messages: [
+                { role: "system", content: RUNTIME_SYSTEM_PROMPT },
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "text",
+                      text:
+                        buildStepPrompt({
+                          job,
+                          rules,
+                          memoryEntries: memEntries,
+                          history,
+                          frame: beforeFrame,
+                          recoveryHint: "Your previous reply had invalid JSON or missing actions[]. Return ONLY valid JSON with a non-empty actions array.",
+                          autonomyMode,
+                          stageTracker,
+                        }),
+                    },
+                  ],
+                },
+              ],
+            });
+            decision = extractJsonObject(repairRes?.text || "");
+          }
         }
 
         const plannedActions = normalizeDecisionActions(decision);
@@ -1127,13 +1169,21 @@ function createAutonomousRuntime({
           return { run: failed, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
         }
 
-        applyMemoryOps(memory, run.id, jobId, decision.memoryOps);
+        const decisionReason = String(decision.reasoning || decision.thought || "").trim();
+        const decisionMem = Array.isArray(decision.memoryOps) ? decision.memoryOps : decision.mem;
+        const decisionDoneStages = Array.isArray(decision.completedStageIds)
+          ? decision.completedStageIds
+          : Array.isArray(decision.doneStages)
+            ? decision.doneStages
+            : [];
+
+        applyMemoryOps(memory, run.id, jobId, decisionMem);
         const action = plannedActions[0];
 
         // Update deterministic stage tracker from explicit model markers (never blindly on done).
         if (stageTracker.hasStages()) {
-          if (Array.isArray(decision.completedStageIds) && decision.completedStageIds.length > 0) {
-            const newly = stageTracker.markCompleted(decision.completedStageIds);
+          if (decisionDoneStages.length > 0) {
+            const newly = stageTracker.markCompleted(decisionDoneStages);
             if (newly.length) {
               memory.memorySet(run.id, jobId, "_stage_progress", stageTracker.snapshot());
               recordTrace(
@@ -1161,7 +1211,7 @@ function createAutonomousRuntime({
           plannedActions.length > 1
             ? `Step ${stepIndex + 1} · Decision: batch(${plannedActions.map((a) => a.type).join(" → ")})`
             : `Step ${stepIndex + 1} · Decision: ${action.type}`,
-          decision.reasoning || decision.observation || "",
+          decisionReason || decision.observation || "",
         );
 
         // Terminal actions
@@ -1197,7 +1247,7 @@ function createAutonomousRuntime({
                 context: {
                   stageProgress: stageTracker.snapshot(),
                   observation: decision.observation,
-                  reasoning: decision.reasoning,
+                  reasoning: decisionReason,
                   memory: postMem,
                 },
                 screenshotDataUrl: beforeFrame.image,
@@ -1226,7 +1276,7 @@ function createAutonomousRuntime({
             const step = memory.addRunStep(run.id, {
               stepIndex,
               observeSummary: decision.observation || "",
-              thinkReason: decision.reasoning || "",
+              thinkReason: decisionReason || "",
               action,
               expectedPostcondition: decision.expectedPostcondition || "",
               verifyStatus: "failed",
@@ -1242,7 +1292,7 @@ function createAutonomousRuntime({
           const step = memory.addRunStep(run.id, {
             stepIndex,
             observeSummary: decision.observation || "",
-            thinkReason: decision.reasoning || "",
+            thinkReason: decisionReason || "",
             action,
             expectedPostcondition: decision.expectedPostcondition || "",
             verifyStatus: autonomyMode === "dry_run" ? "simulated" : "verified",
@@ -1280,7 +1330,7 @@ function createAutonomousRuntime({
             runId: run.id,
             jobId,
             stepIndex,
-            title: action.summary || decision.reasoning || "Job reported an obstacle",
+            title: action.summary || decisionReason || "Job reported an obstacle",
             context: { observation: decision.observation, action, memory: postMem },
             screenshotDataUrl: beforeFrame.image,
           });
@@ -1303,7 +1353,7 @@ function createAutonomousRuntime({
           const prefix = activeStage
             ? `Stage ${activeStage.index + 1}/${stageTracker.stages.length} · `
             : "";
-          const label = `${prefix}${action.targetLabel || decision.reasoning || action.type}`.slice(0, 140);
+          const label = `${prefix}${action.targetLabel || decisionReason || action.type}`.slice(0, 140);
 
           // Always clear previous Guide box before placing the new centered highlight.
           motor.pointer.clearMarks();
@@ -1334,7 +1384,7 @@ function createAutonomousRuntime({
           const step = memory.addRunStep(run.id, {
             stepIndex,
             observeSummary: decision.observation || "",
-            thinkReason: decision.reasoning || "",
+            thinkReason: decisionReason || "",
             action,
             expectedPostcondition: decision.expectedPostcondition || "",
             verifyStatus,
@@ -1417,7 +1467,7 @@ function createAutonomousRuntime({
             const step = memory.addRunStep(run.id, {
               stepIndex,
               observeSummary: decision.observation || "",
-              thinkReason: decision.reasoning || "",
+              thinkReason: decisionReason || "",
               action,
               expectedPostcondition: decision.expectedPostcondition || "",
               verifyStatus,
@@ -1480,11 +1530,11 @@ function createAutonomousRuntime({
             }
 
             const batchAct = nonTerminalActions[bi];
-            if (requiresConfirmation(autonomyMode, batchAct, decision.reasoning)) {
+            if (requiresConfirmation(autonomyMode, batchAct, decisionReason)) {
               const approved = await motor.safety.requestConfirmation({
                 kind: batchAct.type === "utility_exec" ? "utility" : "custom",
                 title: `Approve ${batchAct.type}: ${batchAct.targetLabel || batchAct.text || batchAct.to || batchAct.path || ""}`.trim(),
-                details: decision.reasoning,
+                details: decisionReason,
                 previewImage: beforeFrame.image,
                 riskLevel: "high",
                 signal: motor.safety.getSignal(),
@@ -1519,8 +1569,16 @@ function createAutonomousRuntime({
                 recordTrace(`Batch paused after ${batchAct.type}`, "Re-observing newly focused window");
                 break;
               }
-              await wait(80);
               const nextAct = nonTerminalActions[bi + 1];
+              // Give Start Menu / address bar / clicked inputs just enough time to accept keystrokes.
+              const chord = String(batchAct.text || "").toLowerCase();
+              if (batchAct.type === "press" && (chord === "meta" || chord === "super" || chord === "win")) {
+                await wait(350);
+              } else if (nextAct.type === "type") {
+                await wait(140);
+              } else {
+                await wait(80);
+              }
               if (
                 beforeWinTitle &&
                 ["click", "double_click", "right_click", "drag"].includes(nextAct.type) &&
@@ -1599,7 +1657,7 @@ function createAutonomousRuntime({
               const step = memory.addRunStep(run.id, {
                 stepIndex,
                 observeSummary: decision.observation || "",
-                thinkReason: decision.reasoning || "",
+                thinkReason: decisionReason || "",
                 action: executedActions.length > 1 ? { type: "batch", actions: executedActions } : action,
                 expectedPostcondition: decision.expectedPostcondition || "",
                 verifyStatus,
@@ -1642,7 +1700,7 @@ function createAutonomousRuntime({
               const step = memory.addRunStep(run.id, {
                 stepIndex,
                 observeSummary: decision.observation || "",
-                thinkReason: decision.reasoning || "",
+                thinkReason: decisionReason || "",
                 action,
                 expectedPostcondition: decision.expectedPostcondition || "",
                 verifyStatus,
@@ -1683,7 +1741,7 @@ function createAutonomousRuntime({
         const step = memory.addRunStep(run.id, {
           stepIndex,
           observeSummary: decision.observation || "",
-          thinkReason: decision.reasoning || "",
+          thinkReason: decisionReason || "",
           action: plannedActions.length > 1 ? { type: "batch", actions: plannedActions } : action,
           expectedPostcondition: decision.expectedPostcondition || "",
           verifyStatus,

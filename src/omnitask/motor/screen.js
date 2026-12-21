@@ -168,6 +168,10 @@ function createScreenAdapter({
           });
 
     const activeWindowPromise = apps ? apps.getActiveWindow().catch(() => null) : Promise.resolve(null);
+    const openWindowsPromise =
+      options.includeOpenWindows && apps?.listWindows
+        ? apps.listWindows().catch(() => [])
+        : Promise.resolve(null);
 
     const snapshotPromise =
       includeControls && access?.run
@@ -178,9 +182,10 @@ function createScreenAdapter({
           )
         : Promise.resolve(null);
 
-    const [frameRes, activeWindow, snapshot] = await Promise.all([
+    const [frameRes, activeWindow, openWindows, snapshot] = await Promise.all([
       imagePromise,
       activeWindowPromise,
+      openWindowsPromise,
       snapshotPromise,
     ]);
 
@@ -225,6 +230,7 @@ function createScreenAdapter({
       bounds: physicalBounds,
       scaleFactor,
       activeWindow,
+      ...(Array.isArray(openWindows) ? { openWindows } : {}),
       controls,
       captureMode: frameRes?.mode || "mock",
       captureMs: Math.round((frameRes?.grabMs ?? Date.now() - t0) * 10) / 10,

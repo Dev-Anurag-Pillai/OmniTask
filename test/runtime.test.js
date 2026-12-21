@@ -774,3 +774,28 @@ test("Runtime blocks self-window clicks, protects internal _ memory keys, and re
   assert.equal(typeof latestMem._stage_progress, "object", "Internal _stage_progress must never be overwritten by LLM");
   db.close();
 });
+
+test("normalizeDecisionActions normalizes press/type/app/coords aliases and compact AI response format", () => {
+  const { normalizeDecisionActions } = require("../src/omnitask/runtime/loop");
+  const fromAliases = normalizeDecisionActions({
+    thought: "Open URL",
+    actions: [
+      { type: "press", chord: "ctrl+l" },
+      { type: "type", url: "https://example.com" },
+      { type: "click", coords: [450, 320], label: "Submit" },
+      { type: "launch_app", app: "notes" },
+      { type: "focus_window", window: "Chrome" },
+    ],
+  });
+  assert.equal(fromAliases.length, 5);
+  assert.equal(fromAliases[0].text, "ctrl+l");
+  assert.equal(fromAliases[1].text, "https://example.com");
+  assert.equal(fromAliases[2].x, 450);
+  assert.equal(fromAliases[2].y, 320);
+  assert.equal(fromAliases[2].targetLabel, "Submit");
+  assert.equal(fromAliases[3].text, "notes");
+  assert.equal(fromAliases[4].text, "Chrome");
+
+  const fromTopLevel = normalizeDecisionActions({ type: "press", key: "enter" });
+  assert.equal(fromTopLevel[0].text, "enter");
+});
