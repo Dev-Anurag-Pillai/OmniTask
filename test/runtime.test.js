@@ -144,15 +144,39 @@ test("All 4 modes work properly: Guide highlights & stops in 1 step, Dry-Run sim
   const db = openDatabase(":memory:");
   const memory = createMemoryStore(db);
 
-  // 1. GUIDE mode — highlights target and keeps overlay visible (does NOT immediately clear!)
-  const guideJob = memory.createJob({ name: "Guide Check", autonomyMode: "guide" });
+  // 1. GUIDE mode — interactively guides across ALL stages (waits for human click, clears old box, advances to Stage 2)
+  const guideJob = memory.createJob({
+    name: "Guide Check",
+    autonomyMode: "guide",
+    playbook: {
+      goal: "Open menu then click Export",
+      context: "",
+      stages: [
+        { id: "g1", title: "Open menu", intent: "Click menu", guidance: "", verifyCondition: "Menu visible", parameters: [] },
+        { id: "g2", title: "Click Export", intent: "Export data", guidance: "", verifyCondition: "Export started", parameters: [] },
+      ],
+      adaptabilityNotes: [],
+      errorPolicy: "",
+    },
+  });
   const highlights = [];
-  let clearsAfterHighlight = 0;
-  const guideMotor = createOmniMotor({ wait: async () => {} });
+  let clearsCount = 0;
+  let fakeClicks = 0;
+  const guideMotor = createOmniMotor({
+    driver: {
+      clicks: () => fakeClicks,
+      strokes: () => 0,
+      pressing: () => false,
+    },
+    wait: async () => {
+      // Simulate human clicking after each highlight is shown.
+      if (highlights.length > fakeClicks) fakeClicks = highlights.length;
+    },
+  });
   guideMotor.captureScreen = async () => ({ image: "", activeWindow: { title: "Demo" }, controls: [] });
   guideMotor.pointer.highlight = (mark) => highlights.push(mark);
   guideMotor.pointer.clearMarks = () => {
-    if (highlights.length > 0) clearsAfterHighlight++;
+    clearsCount++;
   };
   const guideRuntime = createAutonomousRuntime({ motor: guideMotor, memory, wait: async () => {} });
   const gRes = await guideRuntime.runJob({
@@ -160,18 +184,33 @@ test("All 4 modes work properly: Guide highlights & stops in 1 step, Dry-Run sim
     llmConfig: {
       protocol: "ollama",
       model: "mock",
-      overrideComplete: async () => ({
-        observation: "Button visible",
-        reasoning: "Click Export",
-        action: { type: "click", x: 500, y: 400, targetLabel: "Export" },
-      }),
+      overrideComplete: async ({ stepIndex }) => {
+        if (stepIndex === 0) {
+          return {
+            observation: "Main screen",
+            reasoning: "Click Menu",
+            stageStatus: "completed",
+            completedStageIds: ["g1"],
+            action: { type: "click", x: 100, y: 980, targetLabel: "Menu" },
+          };
+        }
+        return {
+          observation: "Menu open",
+          reasoning: "Click Export",
+          stageStatus: "completed",
+          completedStageIds: ["g2"],
+          action: { type: "click", x: 500, y: 400, targetLabel: "Export" },
+        };
+      },
     },
   });
   assert.equal(gRes.run.status, "completed");
-  assert.equal(gRes.steps.length, 1);
-  assert.equal(gRes.steps[0].verifyStatus, "guided");
-  assert.equal(highlights.length, 1);
-  assert.equal(clearsAfterHighlight, 0, "Guide highlight must remain visible instead of clearing immediately");
+  assert.equal(gRes.steps.length, 2, "Interactive Guide must continue past Step 1 to guide Stage 2");
+  assert.ok(gRes.steps.every((s) => s.verifyStatus === "guided"));
+  assert.equal(highlights.length, 2);
+  // Highlight box must be centered around (x, y) and clamped cleanly inside [0..1000].
+  assert.ok(highlights[0].x <= 100 && highlights[0].y + highlights[0].h <= 1000);
+  assert.ok(clearsCount >= 2, "Old Guide highlight must be cleared before advancing");
 
   // 2. DRY-RUN mode — completes playbook stages offline with ZERO OS actions
   const dryJob = memory.createJob({
@@ -453,6 +492,197 @@ test("Runtime runs live_websocket end-to-end streaming frames and executing tool
   assert.deepEqual(pressed, ["meta+i"]);
   assert.ok(pushedFrames.includes("QUFBQQ=="));
   assert.ok(pushedFrames.includes("QkJCQg=="));
+  motor.dispose();
+  db.close();
+});
+
+test("12-stage playbook blocks premature done after Stage 1, executes all 12 stages, and logs incident if model refuses to continue", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const stages = Array.from({ length: 12 }, (_, i) => ({
+    id: `stg_${i + 1}`,
+    title: `Stage ${i + 1} task`,
+    intent: `Perform step ${i + 1}`,
+    guidance: `Do ${i + 1}`,
+    verifyCondition: `State ${i + 1} visible`,
+    parameters: [],
+  }));
+  const job = memory.createJob({
+    name: "Click Start Button",
+    autonomyMode: "autonomous",
+    maxSteps: 30,
+    playbook: { goal: "Complete all 12 stages", context: "", stages, adaptabilityNotes: [], errorPolicy: "" },
+  });
+
+  let frameCounter = 0;
+  const motor = createOmniMotor({
+    driver: {
+      move: async () => {},
+      click: async () => {},
+      cursorPixels: () => ({ x: 0, y: 0 }),
+    },
+    wait: async () => {},
+  });
+  motor.captureScreen = async () => ({
+    image: `data:image/jpeg;base64,FRAME_${frameCounter++}`,
+    activeWindow: { title: `App ${frameCounter}` },
+    controls: [],
+  });
+  motor.diffFrames = (a, b) => a === b;
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+  let triedEarlyDone = false;
+  let stagePtr = 0;
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock-vision",
+      overrideComplete: async ({ stepIndex, recoveryHint }) => {
+        if (stepIndex === 1 && !triedEarlyDone) {
+          triedEarlyDone = true;
+          return {
+            observation: "Start opened",
+            reasoning: "Looks done after stage 1",
+            action: { type: "done", summary: "Prematurely finished!" },
+          };
+        }
+        if (recoveryHint && recoveryHint.includes("DO NOT return \"done\" yet")) {
+          assert.ok(recoveryHint.includes("Stage 2/12"));
+        }
+        if (stagePtr < 12) {
+          stagePtr++;
+          return {
+            observation: `At stage ${stagePtr}`,
+            reasoning: `Completing stage ${stagePtr}`,
+            stageStatus: "completed",
+            action: { type: "click", x: 100 + stagePtr * 10, y: 200, targetLabel: `Stage ${stagePtr}` },
+          };
+        }
+        return {
+          observation: "All 12 stages done",
+          reasoning: "Verified all stages complete",
+          action: { type: "done", summary: "Completed all 12 stages." },
+        };
+      },
+    },
+  });
+
+  assert.equal(triedEarlyDone, true);
+  assert.equal(stagePtr, 12);
+  assert.equal(res.run.status, "completed");
+  assert.equal(res.run.summary, "Completed all 12 stages.");
+
+  // Stubborn model returning done 3x in a row with pending stages logs an incident instead of silently succeeding.
+  const stubbornRes = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock-vision",
+      overrideComplete: async () => ({
+        observation: "Still on screen",
+        reasoning: "Done already",
+        action: { type: "done", summary: "Early stop" },
+      }),
+    },
+  });
+  assert.equal(stubbornRes.run.status, "failed");
+  assert.equal(stubbornRes.incidents.length, 1);
+  assert.match(stubbornRes.incidents[0].title, /uncompleted stage/i);
+
+  // Offline Dry-Run simulates ALL 12 stages cleanly.
+  const dryRes = await runtime.runJob({
+    jobId: job.id,
+    autonomyModeOverride: "dry_run",
+  });
+  assert.equal(dryRes.run.status, "completed");
+  assert.equal(dryRes.steps.filter((s) => s.action?.type === "wait").length, 12);
+  db.close();
+});
+
+test("live_websocket blocks premature finish_job until complete_stage marks all stages done", async () => {
+  const { EventEmitter } = require("node:events");
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({
+    name: "Stage 1 title",
+    autonomyMode: "autonomous",
+    maxSteps: 10,
+    playbook: {
+      goal: "Two stage live workflow",
+      context: "",
+      stages: [
+        { id: "s1", title: "First", intent: "Do first", guidance: "", verifyCondition: "", parameters: [] },
+        { id: "s2", title: "Second", intent: "Do second", guidance: "", verifyCondition: "", parameters: [] },
+      ],
+      adaptabilityNotes: [],
+      errorPolicy: "",
+    },
+  });
+
+  const toolReplies = [];
+  let turn = 0;
+  class MockWS extends EventEmitter {
+    constructor() {
+      super();
+      this.readyState = 0;
+      setImmediate(() => {
+        this.readyState = 1;
+        this.emit("open");
+      });
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.setup) setImmediate(() => this.emit("message", JSON.stringify({ setupComplete: {} })));
+      if (msg.clientContent) {
+        setImmediate(() =>
+          this.emit("message", JSON.stringify({ toolCall: { functionCalls: [{ id: "c1", name: "finish_job", args: { summary: "too early" } }] } })),
+        );
+      }
+      if (msg.toolResponse) {
+        const resp = msg.toolResponse.functionResponses[0];
+        toolReplies.push(resp);
+        turn++;
+        setImmediate(() => {
+          if (turn === 1) {
+            this.emit("message", JSON.stringify({ toolCall: { functionCalls: [{ id: "c2", name: "complete_stage", args: { stageIds: ["s1", "s2"] } }] } }));
+          } else if (turn === 2) {
+            this.emit("message", JSON.stringify({ toolCall: { functionCalls: [{ id: "c3", name: "finish_job", args: { summary: "All 2 stages done." } }] } }));
+          }
+        });
+      }
+    }
+    close() {
+      this.readyState = 3;
+      this.emit("close", 1000, Buffer.from("ok"));
+    }
+  }
+
+  const motor = createOmniMotor({ wait: async () => {}, WebSocketImpl: MockWS });
+  motor.liveScreen.start = async () => ({ ok: true, mode: "dxgi-stream", initMs: 1 });
+  motor.liveScreen.subscribeFrames = async () => () => {};
+  motor.captureScreen = async () => ({
+    image: "data:image/jpeg;base64,AAAA",
+    activeWindow: { title: "Desktop" },
+    controls: [],
+    captureMode: "dxgi-stream",
+    captureMs: 5,
+  });
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "live_websocket",
+      baseUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+      apiKey: "ws-test-key-9999",
+      model: "live-model",
+    },
+  });
+
+  assert.equal(toolReplies[0].response.ok, false, "Premature finish_job must be rejected");
+  assert.equal(res.run.status, "completed");
+  assert.equal(res.run.summary, "All 2 stages done.");
   motor.dispose();
   db.close();
 });

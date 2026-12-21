@@ -36,6 +36,16 @@ test("Two unrelated jobs compile into identical domain-agnostic Living Skill sch
     instruction: "Highlight any outlier metrics before saving.",
   });
   assert.equal(merged.job.playbook.stages.length, priorCount + 1);
+
+  // Adding a narrower later stage preserves the original broader workflow goal
+  const { mergePlaybooks } = require("../src/omnitask/brain/skill-compiler");
+  const combined = mergePlaybooks(
+    { goal: "Process every folder item end to end", stages: [{ id: "s1", title: "Open folder" }] },
+    { goal: "Click plus button", stages: [{ id: "s2", title: "New tab" }] },
+  );
+  assert.equal(combined.stages.length, 2);
+  assert.ok(combined.goal.includes("Process every folder item end to end"));
+  assert.ok(combined.goal.includes("Click plus button"));
   db.close();
 });
 

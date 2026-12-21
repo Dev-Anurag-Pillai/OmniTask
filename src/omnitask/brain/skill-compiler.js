@@ -84,8 +84,30 @@ function mergePlaybooks(existing, update) {
     ]),
   ];
 
+  let nextGoal = String(base.goal || "").trim();
+  const incomingGoal = String(update?.goal || "").trim();
+  if (incomingGoal) {
+    if (!nextGoal || update?.replaceGoal === true) {
+      nextGoal = incomingGoal;
+    } else if (
+      Array.isArray(base.stages) &&
+      base.stages.length > 0 &&
+      incomingGoal.toLowerCase() !== nextGoal.toLowerCase()
+    ) {
+      // Preserve the broader end-to-end goal when adding later stages so the
+      // newest step description never erases the overall workflow objective.
+      if (incomingGoal.length >= nextGoal.length * 1.15 && incomingGoal.toLowerCase().includes(nextGoal.slice(0, 16).toLowerCase())) {
+        nextGoal = incomingGoal;
+      } else if (!nextGoal.toLowerCase().includes(incomingGoal.toLowerCase())) {
+        nextGoal = `${nextGoal}; then ${incomingGoal}`.slice(0, 480);
+      }
+    } else {
+      nextGoal = incomingGoal;
+    }
+  }
+
   return {
-    goal: String(update?.goal || base.goal || "").trim(),
+    goal: nextGoal,
     context: [base.context, update?.context]
       .map((s) => String(s || "").trim())
       .filter(Boolean)
@@ -140,6 +162,7 @@ const COMPILER_SYSTEM_PROMPT = `You are OmniTask's generalized Skill Compiler.
 Convert natural human teaching instructions into a completely domain-agnostic Living Skill Playbook.
 NEVER invent hardcoded domain templates or brittle screen coordinates.
 Preserve all existing stages and rules when updating an existing playbook; merge new stages or refine matching ones.
+IMPORTANT: Keep "playbook.goal" describing the ENTIRE end-to-end workflow across ALL stages — NEVER narrow or overwrite it to just the newest added stage.
 Ask at most 1-2 brief clarifying questions ONLY when genuine ambiguity prevents safe autonomous execution.
 
 Return ONLY valid JSON matching this exact shape:
