@@ -4,11 +4,11 @@ OmniTask is an autonomous, trainable, Windows-first desktop AI workforce platfor
 
 ## Current Verified Baseline
 - **Branch / Latest Code Commit:** `main` (no remotes), see `git log -n 12 --oneline` for full milestone history.
-- **Tests:** `42/42` passing (`npm test`).
+- **Tests:** `43/43` passing (`npm test`).
 - **UI Build:** `npm run typecheck:ui && npm run build:ui` (0 errors, 0 warnings).
 - **Brand Hygiene:** `npm run check:brand` passing across `116` files (0 violations).
-- **Latest Windows Installer:** `release/OmniTask-Setup-1.0.0.exe` (`126,754,918` bytes / `120.88 MB`, unsigned local build).
-- **Checksum File:** `release/SHA256SUMS.txt` (`7139b1e10c4f11e58d2aef5e7ae5d8717f9e0e1a871d5c114b8732a8777a70da`).
+- **Latest Windows Installer:** `release/OmniTask-Setup-1.0.0.exe` (`126,755,276` bytes / `120.88 MB`, unsigned local build).
+- **Checksum File:** `release/SHA256SUMS.txt` (`a7c0bfe9c5fdafb6d3b68f69eab4b061ae73b97de6edd7c1de4746b3de206444`).
 - **Packaged Smoke Check:** `node scripts/smoke-omnitask.js` passing (`ok: true`, `title: "OmniTask"`, `dom.ready: true`, `ipcCheck: { ok: true, crudVerified: true }`, `consoleErrors: []`, `sqliteEngine: "node:sqlite"`, `nodeVersion: "v24.23.0"`, `isPackaged: true`).
 
 ## Architecture & Key Modules

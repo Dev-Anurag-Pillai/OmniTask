@@ -371,3 +371,36 @@ test("Live Stream Supervised mode blocks destructive click when confirmation is 
     await server.close();
   }
 });
+
+test("Live WebSocket automatically retries with AUDIO modality when endpoint rejects TEXT with code 1007", async () => {
+  const { createLiveStreamSession } = require("../src/omnitask/motor/llm/live-stream");
+  const seenModalities = [];
+  const server = await startMockLiveServer((ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (msg.setup) {
+        const mods = msg.setup.generationConfig?.responseModalities || [];
+        seenModalities.push(mods);
+        if (mods.includes("TEXT")) {
+          ws.close(1007, "The requested combination of response modalities (TEXT) is not supported by the model.");
+          return;
+        }
+        ws.send(JSON.stringify({ setupComplete: {} }));
+      }
+    });
+  });
+
+  try {
+    const session = createLiveStreamSession({
+      wsUrl: server.url,
+      model: "live-audio-only-model",
+    });
+    const info = await session.connect({ timeoutMs: 3000 });
+    assert.deepEqual(seenModalities, [["TEXT"], ["AUDIO"]]);
+    assert.deepEqual(info.modalities, ["AUDIO"]);
+    assert.equal(session.isOpen(), true);
+    session.close();
+  } finally {
+    await server.close();
+  }
+});

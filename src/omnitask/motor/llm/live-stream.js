@@ -9,7 +9,7 @@ function redactStreamError(message, apiKey) {
   return out
     .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]")
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
-    .slice(0, 400);
+    .slice(0, 600);
 }
 
 function parseDataUrl(url) {
@@ -36,6 +36,7 @@ function createLiveStreamSession({
   systemInstruction = "",
   tools = [],
   temperature,
+  responseModalities,
   authMode = "api_key_header",
   onSetup = () => {},
   onText = () => {},
@@ -95,10 +96,11 @@ function createLiveStreamSession({
     }
   }
 
-  function connect({ timeoutMs = 12000 } = {}) {
+  function connectOnce({ timeoutMs = 12000, modalities = ["TEXT"], allowAudioFallback = false } = {}) {
     if (closed) return Promise.reject(Error("Live stream session already closed."));
     return new Promise((resolve, reject) => {
       let settled = false;
+      let retryingAudio = false;
       const startedAt = Date.now();
       const timer = setTimeout(() => {
         if (settled) return;
@@ -115,6 +117,26 @@ function createLiveStreamSession({
         const msg = redactStreamError(err?.message || err, key);
         close("error");
         reject(Error(msg));
+      };
+
+      const retryWithAudio = () => {
+        if (settled) return;
+        retryingAudio = true;
+        settled = true;
+        clearTimeout(timer);
+        if (signal && abortedHandler) {
+          signal.removeEventListener("abort", abortedHandler);
+          abortedHandler = null;
+        }
+        try {
+          ws?.close?.(1000, "retry audio");
+        } catch {
+          // Ignore.
+        }
+        ws = null;
+        closed = false;
+        setupReady = false;
+        connectOnce({ timeoutMs, modalities: ["AUDIO"], allowAudioFallback: false }).then(resolve, reject);
       };
 
       try {
@@ -146,7 +168,7 @@ function createLiveStreamSession({
           setup: {
             model: safeModel,
             generationConfig: {
-              responseModalities: ["TEXT"],
+              responseModalities: modalities,
               ...(typeof temperature === "number" ? { temperature } : {}),
             },
             ...(systemInstruction
@@ -180,6 +202,10 @@ function createLiveStreamSession({
 
         if (msg?.error) {
           const detail = redactStreamError(msg.error.message || JSON.stringify(msg.error), key);
+          if (allowAudioFallback && /response\s*modalit/i.test(detail)) {
+            retryWithAudio();
+            return;
+          }
           if (!settled) {
             finishReject(Error(`Live stream rejected setup: ${detail}`));
           } else {
@@ -190,11 +216,11 @@ function createLiveStreamSession({
 
         if (msg?.setupComplete !== undefined) {
           setupReady = true;
-          onSetup({ connectMs: Date.now() - startedAt });
+          onSetup({ connectMs: Date.now() - startedAt, modalities });
           if (!settled) {
             settled = true;
             clearTimeout(timer);
-            resolve({ connectMs: Date.now() - startedAt, model: safeModel });
+            resolve({ connectMs: Date.now() - startedAt, model: safeModel, modalities });
           }
           return;
         }
@@ -206,6 +232,9 @@ function createLiveStreamSession({
             if (typeof part?.text === "string" && part.text.length > 0) {
               onText(part.text);
             }
+          }
+          if (typeof serverContent.outputTranscription?.text === "string" && serverContent.outputTranscription.text) {
+            onText(serverContent.outputTranscription.text);
           }
           if (serverContent.turnComplete) {
             onTurnComplete();
@@ -233,13 +262,23 @@ function createLiveStreamSession({
       });
 
       ws.on("error", (err) => {
+        if (retryingAudio) return;
         const safeErr = Error(redactStreamError(err?.message || "WebSocket error", key));
         if (!settled) finishReject(safeErr);
         else onError(safeErr);
       });
 
       ws.on("close", (code, reasonBuf) => {
+        if (retryingAudio) return;
         const reason = reasonBuf ? String(reasonBuf.toString("utf8") || "") : "";
+        if (
+          !settled &&
+          allowAudioFallback &&
+          (code === 1007 || /response\s*modalit/i.test(reason))
+        ) {
+          retryWithAudio();
+          return;
+        }
         const wasOpen = setupReady;
         setupReady = false;
         closed = true;
@@ -252,6 +291,18 @@ function createLiveStreamSession({
         }
         onClose({ code, reason: redactStreamError(reason, key), wasOpen });
       });
+    });
+  }
+
+  function connect({ timeoutMs = 12000 } = {}) {
+    const initialModalities =
+      Array.isArray(responseModalities) && responseModalities.length > 0
+        ? responseModalities
+        : ["TEXT"];
+    return connectOnce({
+      timeoutMs,
+      modalities: initialModalities,
+      allowAudioFallback: initialModalities.length === 1 && initialModalities[0] === "TEXT",
     });
   }
 
