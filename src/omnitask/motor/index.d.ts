@@ -208,6 +208,7 @@ export interface OmniMotor {
     getActiveWindow(): Promise<WindowInfo | null>;
     focusWindow(target: string | { pid?: number; handle?: string; titlePattern?: string }): Promise<boolean>;
     launchApp(target: string, args?: string[]): Promise<{ launched: boolean; name: string }>;
+    listInstalledApps?(): Array<{ name: string; path: string }>;
   };
   audio: {
     status(): Promise<{

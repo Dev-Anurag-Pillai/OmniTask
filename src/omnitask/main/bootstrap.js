@@ -19,6 +19,8 @@ const {
 const { createOmniMotor, DEFAULT_INTERACTION_PREFS, normalizeInteractionPrefs } = require("../motor");
 const { openDatabase } = require("../brain/db");
 const { createMemoryStore } = require("../brain/memory");
+const { seedBuiltinKnowledge } = require("../brain/knowledge");
+const { createResearcher } = require("../brain/researcher");
 const { createSkillCompiler } = require("../brain/skill-compiler");
 const { createCoachingEngine } = require("../brain/coaching");
 const { createAutonomousRuntime } = require("../runtime/loop");
@@ -173,6 +175,7 @@ function initApp() {
   const dbPath = SMOKE_MODE ? ":memory:" : path.join(userDataDir, "omnitask.db");
   db = openDatabase(dbPath);
   const memory = createMemoryStore(db);
+  seedBuiltinKnowledge(memory);
   // Clean up any zombie 'running' entries left behind by a prior unexpected close.
   for (const stale of memory.listRuns({ limit: 50 })) {
     if (stale.status === "running") {
@@ -241,12 +244,18 @@ function initApp() {
     },
   });
 
+  const researcher = createResearcher({ memory, llm: motor.llm });
   const compiler = createSkillCompiler({ llm: motor.llm, memory });
   const coaching = createCoachingEngine({ memory });
   let studioMinimizedForRun = false;
   const runtime = createAutonomousRuntime({
     motor,
     memory,
+    researcher,
+    getRuntimePrefs: () => ({
+      allowWebResearch: memory.getSetting("allowWebResearch", true),
+      enableFastPath: memory.getSetting("enableFastPath", true),
+    }),
     screenshotsDir: SMOKE_MODE ? null : path.join(userDataDir, "screenshots"),
     clipboard,
     onEvent: (evt) => {
@@ -303,6 +312,7 @@ function initApp() {
     app,
     motor,
     memory,
+    researcher,
     compiler,
     coaching,
     scheduler,

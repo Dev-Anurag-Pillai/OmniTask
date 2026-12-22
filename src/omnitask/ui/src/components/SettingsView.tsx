@@ -1,6 +1,12 @@
-import { useState } from "react";
-import { BookOpen, Moon, PanelLeftOpen, Sun } from "lucide-react";
-import type { AudioStatus, InteractionPrefs, LLMConfigView, ProtocolDescriptor } from "../types";
+import { useEffect, useState } from "react";
+import { BookOpen, Moon, PanelLeftOpen, Plus, Search, Sun, Trash2 } from "lucide-react";
+import type {
+  AudioStatus,
+  InteractionPrefs,
+  KnowledgeEntry,
+  LLMConfigView,
+  ProtocolDescriptor,
+} from "../types";
 import { call } from "../api";
 
 const PRESETS: Record<"instant" | "natural" | "demo", InteractionPrefs> = {
@@ -47,6 +53,8 @@ interface SettingsViewProps {
   theme: "dark" | "light";
   startAtLogin: boolean;
   hideWindowDuringRuns: boolean;
+  allowWebResearch: boolean;
+  enableFastPath: boolean;
   hotkey: string;
   interactionPrefs: InteractionPrefs;
   sidebarOpen: boolean;
@@ -66,6 +74,8 @@ export function SettingsView({
   theme,
   startAtLogin,
   hideWindowDuringRuns,
+  allowWebResearch,
+  enableFastPath,
   hotkey,
   interactionPrefs,
   sidebarOpen,
@@ -83,6 +93,73 @@ export function SettingsView({
   const [models, setModels] = useState<string[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
   const [hotkeyDraft, setHotkeyDraft] = useState(hotkey);
+  const [knowledge, setKnowledge] = useState<KnowledgeEntry[]>([]);
+  const [knwQuery, setKnwQuery] = useState("");
+  const [knwStatus, setKnwStatus] = useState("");
+  const [knwBusy, setKnwBusy] = useState(false);
+  const [showAddKnw, setShowAddKnw] = useState(false);
+  const [knwTopic, setKnwTopic] = useState("");
+  const [knwKeywords, setKnwKeywords] = useState("");
+  const [knwContent, setKnwContent] = useState("");
+
+  async function refreshKnowledge(search?: string) {
+    try {
+      const list = await call<KnowledgeEntry[]>("omnitask:knowledge:list", {
+        search: search !== undefined ? search : knwQuery || undefined,
+      });
+      setKnowledge(list || []);
+    } catch {
+      // Ignore transient load errors.
+    }
+  }
+
+  useEffect(() => {
+    refreshKnowledge("");
+  }, []);
+
+  async function runOnlineResearch() {
+    const q = knwQuery.trim();
+    if (!q) {
+      setKnwStatus("Enter a task or shortcut topic first.");
+      return;
+    }
+    setKnwBusy(true);
+    setKnwStatus("Checking local memory first…");
+    try {
+      const res = await call<{ ok: boolean; cached?: boolean; source?: string; error?: string }>(
+        "omnitask:knowledge:research",
+        { query: q },
+      );
+      if (res.ok) {
+        setKnwStatus(res.cached ? "Loaded from local memory (no web call)." : "Learned online and saved permanently.");
+        await refreshKnowledge("");
+      } else {
+        setKnwStatus(res.error || "No results found.");
+      }
+    } catch (err) {
+      setKnwStatus((err as Error).message);
+    } finally {
+      setKnwBusy(false);
+    }
+  }
+
+  async function saveManualKnowledge() {
+    if (!knwTopic.trim() || !knwContent.trim()) {
+      setKnwStatus("Enter both a topic and note content.");
+      return;
+    }
+    await call("omnitask:knowledge:add", {
+      topic: knwTopic.trim(),
+      keywords: knwKeywords.trim() || knwTopic.trim(),
+      content: knwContent.trim(),
+    });
+    setKnwTopic("");
+    setKnwKeywords("");
+    setKnwContent("");
+    setShowAddKnw(false);
+    setKnwStatus("Saved to local knowledge.");
+    await refreshKnowledge("");
+  }
 
   const selectedProto = protocols.find((p) => p.id === protocol) || protocols[0];
 
@@ -405,6 +482,127 @@ export function SettingsView({
                   Changes apply immediately to active and future runs. Press Esc anytime to stop mid-glide or mid-word.
                 </span>
               </div>
+            </div>
+          </div>
+
+          <div className="section">
+            <div className="row-between">
+              <div className="section-title" style={{ margin: 0 }}>Intelligence &amp; research</div>
+              <button className="btn btn-sm" onClick={() => setShowAddKnw((v) => !v)}>
+                <Plus size={13} /> Add note
+              </button>
+            </div>
+            <div className="grid-2">
+              <label className="switch-row muted">
+                <span>Allow online research when unsure</span>
+                <input
+                  type="checkbox"
+                  checked={allowWebResearch}
+                  onChange={(e) => onSaveSetting("allowWebResearch", e.target.checked)}
+                />
+              </label>
+              <label className="switch-row muted">
+                <span>Replay verified shortcuts on repeated runs</span>
+                <input
+                  type="checkbox"
+                  checked={enableFastPath}
+                  onChange={(e) => onSaveSetting("enableFastPath", e.target.checked)}
+                />
+              </label>
+            </div>
+            <span className="small dim">
+              Built-in OS, browser, file, and Office knowledge is stored locally. Online findings are cached in SQLite so repeated tasks skip searching.
+            </span>
+
+            {showAddKnw && (
+              <div className="list-item" style={{ gap: 8 }}>
+                <div className="grid-2">
+                  <div className="field">
+                    <label>Topic</label>
+                    <input
+                      className="input"
+                      type="text"
+                      value={knwTopic}
+                      onChange={(e) => setKnwTopic(e.target.value)}
+                      placeholder="e.g. Pivot table shortcut"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Keywords</label>
+                    <input
+                      className="input"
+                      type="text"
+                      value={knwKeywords}
+                      onChange={(e) => setKnwKeywords(e.target.value)}
+                      placeholder="excel pivot table summary"
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Instructions / shortcuts</label>
+                  <textarea
+                    className="input"
+                    rows={2}
+                    value={knwContent}
+                    onChange={(e) => setKnwContent(e.target.value)}
+                    placeholder="Concise steps OmniTask can reuse automatically…"
+                  />
+                </div>
+                <div className="row">
+                  <button className="btn btn-primary btn-sm" onClick={saveManualKnowledge}>Save note</button>
+                  <button className="btn btn-sm" onClick={() => setShowAddKnw(false)}>Cancel</button>
+                </div>
+              </div>
+            )}
+
+            <div className="row">
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                type="text"
+                value={knwQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setKnwQuery(val);
+                  refreshKnowledge(val);
+                }}
+                placeholder="Search local knowledge or look up a task online…"
+              />
+              <button className="btn btn-sm" disabled={knwBusy} onClick={runOnlineResearch}>
+                <Search size={13} /> {knwBusy ? "Searching…" : "Research online"}
+              </button>
+            </div>
+            {knwStatus && <span className="small dim">{knwStatus}</span>}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 240, overflowY: "auto" }}>
+              {knowledge.length === 0 ? (
+                <div className="small dim">No matching knowledge entries.</div>
+              ) : (
+                knowledge.map((entry) => (
+                  <div key={entry.id} className="list-item" style={{ gap: 4 }}>
+                    <div className="row-between">
+                      <span className="small" style={{ fontWeight: 600 }}>{entry.topic}</span>
+                      <div className="row" style={{ gap: 6 }}>
+                        <span className="pill">{entry.source}</span>
+                        <span className="small dim mono">{entry.useCount}×</span>
+                        {entry.source !== "builtin" && (
+                          <button
+                            className="icon-btn icon-btn-sm"
+                            title="Delete entry"
+                            onClick={async () => {
+                              await call("omnitask:knowledge:delete", { id: entry.id });
+                              await refreshKnowledge();
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="small dim" style={{ lineHeight: 1.4 }}>{entry.content}</div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 

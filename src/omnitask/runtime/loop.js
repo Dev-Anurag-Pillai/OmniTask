@@ -5,6 +5,7 @@ const { createOsUtilities } = require("./utilities");
 const { verifyTransition } = require("./verifier");
 const { logIncident, saveScreenshot } = require("./incident-log");
 const { createStageTracker } = require("./stage-tracker");
+const { searchKnowledge, formatKnowledgeForPrompt } = require("../brain/knowledge");
 
 const UTILITY_TYPES = new Set([
   "clipboard_read",
@@ -18,24 +19,27 @@ const UTILITY_TYPES = new Set([
   "utility_exec",
 ]);
 
+const NON_CACHEABLE_ACTIONS = new Set(["done", "incident", "wait", "web_search", "utility_exec"]);
+
 const MAX_BATCH_ACTIONS = 6;
 
 const RUNTIME_SYSTEM_PROMPT = `You are OmniTask, a fast, smart autonomous desktop AI employee.
-Work like a skilled human sitting at this PC: understand the goal, look at the live screen and open windows, adapt freely to what is already open, and NEVER act like a brittle step-by-step script.
+Work like a skilled human sitting at this PC: understand the goal, look at the live screen and open windows, adapt freely to what is already open, and NEVER act like a brittle script.
 
 SPEED & PRECISION:
-- Prefer keyboard shortcuts and multi-action batches ("actions": up to 6 deterministic steps per turn, e.g. ["press meta","type app","press enter"], ["press ctrl+l","type https://...","press enter"], or ["click field","type value","press enter"]).
-- If an app is already listed in OPEN WINDOWS, use focus_window instead of launching it again.
-- The frame has faint 0-1000 x/y ruler lines and edge badges (100..900). Read exact coordinates from those lines or from UI CONTROLS.
-- Complete ALL stages in order; if a stage is already visibly done on screen or finished inside your batch, include its ID in "doneStages" (do not redo it). Do NOT return "done" while stages remain.
-- Never click/type inside OmniTask's own window unless the goal is about OmniTask.
-- Never write memory keys starting with "_".
+- launch_app opens aliases (word, excel, powerpoint, files, browser, chrome, edge, brave, firefox, ulaa, notepad, settings, terminal), installed apps, ms-settings:, or https:// URLs directly. Do NOT waste turns clicking Start.
+- If an app is already in OPEN WINDOWS, use focus_window instead of launching it again.
+- Prefer keyboard shortcuts and multi-action batches ("actions": up to 6 deterministic steps per turn, e.g. ["press ctrl+l","type https://...","press enter"] or ["click field","type value","press enter"]).
+- Need an unfamiliar app shortcut or how-to? Use web_search (checks local memory first and permanently caches online answers so future runs skip search).
+- Frame has faint 0-1000 x/y ruler lines and edge badges (100..900). Read exact coordinates from those lines or UI CONTROLS.
+- Complete ALL stages in order; if a stage is already visibly done or completed in your batch, include its ID in "doneStages" (never redo it). Do NOT return "done" while stages remain.
+- Never click/type inside OmniTask's own window unless the goal is about OmniTask. Never write memory keys starting with "_".
 
 Return ONLY compact JSON:
-{"thought":"<=18 words","stageStatus":"in_progress|completed","doneStages":[],"mem":[{"op":"set|append|delete","key":"","value":""}],"actions":[{"type":"click|double_click|right_click|drag|scroll|type|press|launch_app|focus_window|wait|clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec|done|incident","x":0,"y":0,"toX":0,"toY":0,"dy":0,"text":"","targetLabel":"","path":"","from":"","to":"","summary":""}]}`;
+{"thought":"<=18 words","stageStatus":"in_progress|completed","doneStages":[],"mem":[{"op":"set|append|delete","key":"","value":""}],"actions":[{"type":"click|double_click|right_click|drag|scroll|type|press|launch_app|focus_window|web_search|wait|clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec|done|incident","x":0,"y":0,"toX":0,"toY":0,"dy":0,"text":"","query":"","targetLabel":"","path":"","from":"","to":"","summary":""}]}`;
 
 const LIVE_STREAM_SYSTEM_PROMPT = `You are OmniTask's real-time autonomous desktop AI watching a live screen stream.
-Work smoothly like a skilled human: adapt to what's on screen, prefer keyboard shortcuts and fast actions, call complete_stage as each stage is confirmed (skipping none, never redoing stages already done), keep state with memory_op, never click OmniTask's own window, and call finish_job ONLY after every stage is done.`;
+Work smoothly like a skilled human: use launch_app (aliases, installed apps, or https:// URLs) or focus_window instead of clicking Start, prefer shortcuts, call web_search when unsure (cached permanently), call complete_stage as each stage is confirmed (skipping none, never redoing done stages), keep state with memory_op, never click OmniTask's own window, and call finish_job ONLY after every stage is done.`;
 
 function normalizeAction(raw) {
   if (!raw) return null;
@@ -53,6 +57,8 @@ function normalizeAction(raw) {
     out.text = String(raw.text ?? raw.app ?? raw.target ?? raw.name ?? raw.uri ?? "").trim();
   } else if (type === "focus_window") {
     out.text = String(raw.text ?? raw.window ?? raw.title ?? raw.target ?? raw.app ?? "").trim();
+  } else if (type === "web_search") {
+    out.query = String(raw.query ?? raw.text ?? raw.q ?? raw.topic ?? "").trim();
   } else if (type === "done" || type === "incident") {
     out.summary = String(raw.summary ?? raw.message ?? raw.reason ?? raw.result ?? raw.text ?? "").trim();
   }
@@ -164,6 +170,17 @@ function buildLiveTools(job) {
         required: ["title"],
       },
     },
+    {
+      name: "web_search",
+      description: "Look up how to perform an unfamiliar task or app shortcut (checks local cached memory first, then searches HTTPS and saves permanently).",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string" },
+        },
+        required: ["query"],
+      },
+    },
   ];
   if (job.allowOsUtilities) {
     tools.push({
@@ -240,6 +257,101 @@ function isActionInsideSelfWindow(frame, action, job) {
   return px >= wb.x && px <= wb.x + wb.width && py >= wb.y && py <= wb.y + wb.height;
 }
 
+function bindSemanticActions(actions, frame) {
+  const controls = Array.isArray(frame?.controls) ? frame.controls : [];
+  return (Array.isArray(actions) ? actions : [])
+    .filter((a) => a && a.type && !NON_CACHEABLE_ACTIONS.has(a.type))
+    .slice(0, MAX_BATCH_ACTIONS)
+    .map((a) => {
+      const clean = { type: a.type };
+      if (Number.isFinite(a.x)) clean.x = clampGrid(a.x);
+      if (Number.isFinite(a.y)) clean.y = clampGrid(a.y);
+      if (Number.isFinite(a.toX)) clean.toX = clampGrid(a.toX);
+      if (Number.isFinite(a.toY)) clean.toY = clampGrid(a.toY);
+      if (Number.isFinite(a.dy)) clean.dy = Number(a.dy);
+      if (a.text !== undefined && a.text !== "") clean.text = String(a.text);
+      if (a.targetLabel) clean.targetLabel = String(a.targetLabel);
+      if (a.path) clean.path = String(a.path);
+      if (a.from) clean.from = String(a.from);
+      if (a.to) clean.to = String(a.to);
+      if (a.controlName) clean.controlName = String(a.controlName);
+      if (a.controlRole) clean.controlRole = String(a.controlRole);
+      if (
+        ["click", "double_click", "right_click"].includes(a.type) &&
+        !clean.controlName &&
+        Number.isFinite(clean.x) &&
+        Number.isFinite(clean.y) &&
+        controls.length > 0
+      ) {
+        let best = null;
+        let bestDist = 40;
+        for (const c of controls) {
+          if (!c?.name || !Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
+          const d = Math.hypot(c.x - clean.x, c.y - clean.y);
+          if (d < bestDist) {
+            bestDist = d;
+            best = c;
+          }
+        }
+        if (best) {
+          clean.controlRole = String(best.role || "");
+          clean.controlName = String(best.name);
+        }
+      }
+      return clean;
+    });
+}
+
+function resolveProcedureActions(proc, frame) {
+  if (!proc || !Array.isArray(proc.actions) || proc.actions.length === 0) return null;
+  const activeTitle = String(frame?.activeWindow?.title || "").toLowerCase();
+  const openTitles = Array.isArray(frame?.openWindows)
+    ? frame.openWindows.map((w) => String(w?.title || "").toLowerCase())
+    : [];
+  const firstType = String(proc.actions[0]?.type || "");
+  const isSelfStarting =
+    firstType === "launch_app" ||
+    firstType === "focus_window" ||
+    UTILITY_TYPES.has(firstType) ||
+    (firstType === "press" && /^(meta|win|super)/i.test(String(proc.actions[0]?.text || "")));
+
+  // If the procedure assumes a specific foreground window and it isn't open/active, defer to AI.
+  if (proc.windowHint && !isSelfStarting) {
+    const hint = proc.windowHint.toLowerCase();
+    const matchesActive = activeTitle.includes(hint);
+    const matchesOpen = openTitles.some((t) => t.includes(hint));
+    if (!matchesActive && !matchesOpen && (activeTitle || openTitles.length)) {
+      return null;
+    }
+  }
+
+  const controls = Array.isArray(frame?.controls) ? frame.controls : [];
+  const resolved = [];
+  for (const act of proc.actions) {
+    if (!act || !act.type || NON_CACHEABLE_ACTIONS.has(act.type)) return null;
+    const copy = { ...act };
+    if (copy.controlName && ["click", "double_click", "right_click"].includes(copy.type)) {
+      const targetName = copy.controlName.toLowerCase();
+      const targetRole = String(copy.controlRole || "").toLowerCase();
+      const match =
+        controls.find(
+          (c) =>
+            String(c?.name || "").toLowerCase() === targetName &&
+            (!targetRole || String(c?.role || "").toLowerCase() === targetRole),
+        ) || controls.find((c) => String(c?.name || "").toLowerCase() === targetName);
+      if (match && Number.isFinite(match.x) && Number.isFinite(match.y)) {
+        copy.x = Math.round(match.x);
+        copy.y = Math.round(match.y);
+      } else if (controls.length > 0 && proc.windowHint && activeTitle.includes(proc.windowHint.toLowerCase())) {
+        // The foreground window matches but the expected UI control disappeared — fall back to AI.
+        return null;
+      }
+    }
+    resolved.push(copy);
+  }
+  return resolved;
+}
+
 function buildStepPrompt({
   job,
   rules,
@@ -249,6 +361,7 @@ function buildStepPrompt({
   recoveryHint,
   autonomyMode,
   stageTracker,
+  knowledgeBlock,
 }) {
   const controlsPreview = (frame.controls || [])
     .slice(0, 32)
@@ -277,11 +390,16 @@ function buildStepPrompt({
   for (const [k, v] of Object.entries(memoryEntries || {})) {
     if (!k.startsWith("_")) userMem[k] = v;
   }
+  const lastResearch = memoryEntries?._last_research
+    ? String(memoryEntries._last_research).slice(0, 260)
+    : "";
 
   return [
     `${modeNote} | OS_UTILS: ${job.allowOsUtilities ? "yes" : "no"}`,
     `GOAL: ${job.playbook?.goal || job.name}`,
     stageSection,
+    knowledgeBlock ? `KNOWLEDGE:\n${knowledgeBlock}` : "",
+    lastResearch ? `RESEARCH: ${lastResearch}` : "",
     isOmniTaskFocused ? "SELF-WINDOW: OmniTask is focused. Use press meta / launch_app / focus_window / taskbar." : "",
     openTitles.length ? `OPEN WINDOWS: ${openTitles.join(" | ")}` : "",
     `ACTIVE: ${activeTitle}`,
@@ -300,6 +418,8 @@ function buildStepPrompt({
 function createAutonomousRuntime({
   motor,
   memory,
+  researcher,
+  getRuntimePrefs = () => ({ allowWebResearch: true, enableFastPath: true }),
   screenshotsDir,
   clipboard,
   allowedRoots,
@@ -312,7 +432,7 @@ function createAutonomousRuntime({
     allowedRoots,
   });
 
-  async function executeAction(job, action, autonomyMode, frame) {
+  async function executeAction(job, action, autonomyMode, frame, { llmConfig, runId } = {}) {
     const type = action?.type;
 
     // Never allow accidental clicks/typing inside OmniTask Studio during unrelated jobs.
@@ -329,6 +449,32 @@ function createAutonomousRuntime({
       if (type === "wait") {
         await wait(Math.min(5000, Math.max(100, Number(action.ms) || 500)));
         return { ok: true, detail: "Waited." };
+      }
+      if (type === "web_search") {
+        if (!researcher?.researchAndRemember) {
+          return { ok: false, detail: "Web research is not configured." };
+        }
+        const prefs = getRuntimePrefs?.() || {};
+        const query = String(action.query || action.text || "").trim();
+        const res = await researcher.researchAndRemember({
+          query,
+          llmConfig,
+          allowWeb: prefs.allowWebResearch !== false,
+          signal: motor?.safety?.getSignal?.(),
+        });
+        if (!res.ok) {
+          return { ok: false, detail: res.error || `No results for "${query}".` };
+        }
+        const tag = res.cached ? "cached memory" : "web (saved to memory)";
+        const summary = String(res.summary || "").slice(0, 360);
+        if (runId && memory?.memorySet) {
+          memory.memorySet(runId, job.id, "_last_research", `[${tag}] ${summary}`);
+        }
+        return {
+          ok: true,
+          detail: `Research (${tag}): ${summary}`,
+          researchResult: res,
+        };
       }
       if (type === "click") {
         const x = clampGrid(action.x);
@@ -590,12 +736,17 @@ function createAutonomousRuntime({
         );
       }
 
+      const liveKnowledge = formatKnowledgeForPrompt(
+        searchKnowledge(memory, `${job.name} ${job.playbook?.goal || ""}`, { limit: 3 }),
+        { maxChars: 650 },
+      );
       const introPrompt = [
         `AUTONOMY MODE: ${autonomyMode.toUpperCase()}`,
         stageTracker?.hasStages()
           ? `STAGE PROGRESS (0/${stageTracker.stages.length} completed — call complete_stage for each stage, NEVER call finish_job early!):\nNOTE: Job title "${job.name}" may only describe Stage 1.\n${stageTracker.formatChecklist()}`
           : "",
         `JOB GOAL: ${job.playbook?.goal || job.name}`,
+        liveKnowledge ? `BASELINE KNOWLEDGE:\n${liveKnowledge}` : "",
         `PLAYBOOK:\n${JSON.stringify(job.playbook, null, 2)}`,
         `PERMANENT LEARNED RULES:\n${formatRulesBlock(rules)}`,
         `WORKING MEMORY:\n${JSON.stringify(memory.memorySnapshot(run.id), null, 2)}`,
@@ -719,6 +870,30 @@ function createAutonomousRuntime({
             break;
           }
 
+          if (call.name === "web_search") {
+            const execRes = await executeAction(
+              job,
+              { type: "web_search", query: args.query },
+              autonomyMode,
+              initialFrame,
+              { llmConfig, runId: run.id },
+            );
+            recordTrace(
+              execRes.researchResult?.cached ? "Research (cached memory)" : "Research (web -> memory)",
+              String(args.query || "").slice(0, 80),
+            );
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: {
+                ok: execRes.ok,
+                cached: !!execRes.researchResult?.cached,
+                detail: execRes.detail,
+              },
+            });
+            continue;
+          }
+
           if (call.name === "desktop_action" || call.name === "os_utility") {
             const action = { ...args };
             const isUtility = UTILITY_TYPES.has(action.type);
@@ -742,7 +917,7 @@ function createAutonomousRuntime({
             const beforeFrame = await motor.captureScreen({ includeControls: false });
             await motor.liveScreen?.markBaseline?.();
             recordTrace(`Step ${stepIndex + 1} · ${action.type}`, action.reasoning || action.targetLabel || "");
-            const execRes = await executeAction(job, action, autonomyMode, beforeFrame);
+            const execRes = await executeAction(job, action, autonomyMode, beforeFrame, { llmConfig, runId: run.id });
             if (execRes.utilityResult !== undefined) {
               memory.memorySet(run.id, job.id, "_last_utility_result", execRes.utilityResult);
             }
@@ -933,6 +1108,10 @@ function createAutonomousRuntime({
     let failedAttempts = 0;
     let prematureDoneAttempts = 0;
     let lastPrematureStageId = null;
+    const fastPathTriedStageIds = new Set();
+    let trackedStageId = null;
+    let trackedStageActions = [];
+    const runtimePrefs = getRuntimePrefs?.() || {};
 
     let preserveGuideOverlay = false;
     motor.safety.resetAbort();
@@ -1016,9 +1195,188 @@ function createAutonomousRuntime({
         const memEntries = memory.memorySnapshot(run.id);
 
         const curStage = stageTracker.currentStage();
+        if (curStage?.id !== trackedStageId) {
+          trackedStageId = curStage?.id || null;
+          trackedStageActions = [];
+        }
         const stageTag = stageTracker.hasStages()
           ? ` [${stageTracker.progressLabel()}]`
           : "";
+
+        // Verified Fast-Path Procedure Replay: repeat proven deterministic stages with 0 LLM calls.
+        if (
+          (autonomyMode === "supervised" || autonomyMode === "autonomous") &&
+          runtimePrefs.enableFastPath !== false &&
+          stageTracker.hasStages() &&
+          curStage &&
+          !recoveryHint &&
+          !fastPathTriedStageIds.has(curStage.id) &&
+          typeof memory.getProcedure === "function"
+        ) {
+          const proc = memory.getProcedure(jobId, curStage.id);
+          if (proc && proc.successCount >= 1 && proc.failCount < 2) {
+            const resolvedActs = resolveProcedureActions(proc, beforeFrame);
+            if (resolvedActs && resolvedActs.length > 0) {
+              fastPathTriedStageIds.add(curStage.id);
+              recordTrace(
+                `Step ${stepIndex + 1}${stageTag} · Replaying cached fast-path`,
+                `${resolvedActs.map((a) => a.type).join(" → ")} (0 LLM call)`,
+              );
+              await motor.liveScreen?.markBaseline?.();
+              const fpExecuted = [];
+              let fpExecRes = { ok: true, detail: "Fast-path replayed." };
+              let fpDenied = false;
+
+              for (let bi = 0; bi < resolvedActs.length; bi++) {
+                if (motor.safety.isAborted()) break;
+                const fpAct = resolvedActs[bi];
+                if (requiresConfirmation(autonomyMode, fpAct, `Fast-path replay for ${curStage.title}`)) {
+                  const approved = await motor.safety.requestConfirmation({
+                    kind: "custom",
+                    title: `Approve ${fpAct.type}: ${fpAct.targetLabel || fpAct.text || fpAct.to || fpAct.path || ""}`.trim(),
+                    details: `Cached fast-path replay for stage: ${curStage.title}`,
+                    previewImage: beforeFrame.image,
+                    riskLevel: "high",
+                    signal: motor.safety.getSignal(),
+                  });
+                  if (!approved) {
+                    fpDenied = true;
+                    break;
+                  }
+                }
+                fpExecRes = await executeAction(job, fpAct, autonomyMode, beforeFrame, {
+                  llmConfig,
+                  runId: run.id,
+                });
+                fpExecuted.push(fpAct);
+                if (fpExecRes.utilityResult !== undefined) {
+                  memory.memorySet(run.id, jobId, "_last_utility_result", fpExecRes.utilityResult);
+                }
+                if (!fpExecRes.ok) break;
+                if (bi + 1 < resolvedActs.length && !UTILITY_TYPES.has(fpAct.type)) {
+                  const nextAct = resolvedActs[bi + 1];
+                  if (fpAct.type === "launch_app" || fpAct.type === "focus_window") await wait(250);
+                  else if (nextAct.type === "type") await wait(120);
+                  else await wait(80);
+                }
+              }
+
+              if (fpDenied) {
+                const stopped = memory.updateRun(run.id, {
+                  status: "stopped",
+                  summary: "User declined action confirmation.",
+                });
+                memory.addMessage(jobId, {
+                  role: "assistant",
+                  kind: "execution_event",
+                  content: "Stopped — you declined the action confirmation prompt.",
+                  metadata: { runId: run.id, status: "stopped", durationMs: Date.now() - runStartMs, trace },
+                });
+                onEvent({ type: "run_finished", run: stopped, job });
+                return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+              }
+
+              if (motor.safety.isAborted()) {
+                const stopped = memory.updateRun(run.id, {
+                  status: "stopped",
+                  summary: motor.safety.getAbortReason() || "Stopped by user (Esc).",
+                });
+                memory.addMessage(jobId, {
+                  role: "assistant",
+                  kind: "execution_event",
+                  content: stopped.summary,
+                  metadata: { runId: run.id, status: "stopped", durationMs: Date.now() - runStartMs, trace },
+                });
+                onEvent({ type: "run_finished", run: stopped, job });
+                return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+              }
+
+              const fpGui = fpExecuted.filter((a) => !UTILITY_TYPES.has(a.type));
+              const fpAllUtil = fpExecuted.length > 0 && fpGui.length === 0;
+              let fpAfter = beforeFrame;
+              let fpWaitedMs = 0;
+              if (!fpAllUtil && fpGui.length > 0) {
+                const waitRes = await waitAfterGuiActions({
+                  actions: fpGui,
+                  beforeFrame,
+                  signal: motor.safety.getSignal(),
+                });
+                fpAfter = waitRes.frame;
+                fpWaitedMs = waitRes.waitedMs;
+              }
+              const fpCheck = !fpExecRes.ok
+                ? { ok: false, detail: fpExecRes.detail }
+                : fpAllUtil
+                  ? { ok: true, detail: fpExecRes.detail }
+                  : verifyTransition({
+                      action: fpExecuted[fpExecuted.length - 1] || resolvedActs[0],
+                      beforeFrame,
+                      afterFrame: fpAfter,
+                      motor,
+                      expectedPostcondition: curStage.verifyCondition,
+                    });
+
+              if (fpCheck.ok) {
+                const elapsed = Date.now() - startedAt;
+                memory.recordProcedureOutcome?.(jobId, curStage.id, true);
+                stageTracker.markCompleted([curStage.id]);
+                memory.memorySet(run.id, jobId, "_stage_progress", stageTracker.snapshot());
+                const step = memory.addRunStep(run.id, {
+                  stepIndex,
+                  observeSummary: `${beforeFrame.captureMode || "live"} · cached fast-path`,
+                  thinkReason: `Replayed verified shortcut for "${curStage.title}" (0 LLM call).`,
+                  action: fpExecuted.length > 1 ? { type: "batch", actions: fpExecuted } : fpExecuted[0],
+                  expectedPostcondition: curStage.verifyCondition || "",
+                  verifyStatus: "verified",
+                  verifyDetail: `${fpCheck.detail} [fast-path · ${elapsed}ms${fpWaitedMs ? ` · wait ${fpWaitedMs}ms` : ""} · 0 LLM call]`,
+                  memorySnapshot: memory.memorySnapshot(run.id),
+                  durationMs: elapsed,
+                });
+                history.push(step);
+                recordTrace(
+                  `Fast-path replay (${elapsed}ms, 0 LLM call)`,
+                  `${curStage.title} verified`,
+                );
+                onEvent({ type: "step_completed", run, step });
+                failedAttempts = 0;
+                recoveryHint = "";
+                trackedStageActions = [];
+
+                if (stageTracker.allCompleted()) {
+                  const doneSummary = `Completed all ${stageTracker.stages.length} stage(s) using verified fast-path memory.`;
+                  const doneRun = memory.updateRun(run.id, {
+                    status: "completed",
+                    summary: doneSummary,
+                  });
+                  memory.addMessage(jobId, {
+                    role: "assistant",
+                    kind: "execution_event",
+                    content: doneSummary,
+                    metadata: {
+                      runId: run.id,
+                      status: "completed",
+                      steps: history.length,
+                      durationMs: Date.now() - runStartMs,
+                      trace,
+                    },
+                  });
+                  onEvent({ type: "run_finished", run: doneRun, job });
+                  return { run: doneRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
+                }
+                continue;
+              }
+
+              // Fast-path missed — record failure and fall through cleanly to AI reasoning on this step.
+              memory.recordProcedureOutcome?.(jobId, curStage.id, false);
+              recordTrace(
+                "Fast-path missed — switching to AI reasoning",
+                fpCheck.detail || curStage.title,
+              );
+              recoveryHint = `Cached shortcut for "${curStage.title}" did not match current screen (${fpCheck.detail}). Adapt with live vision.`;
+            }
+          }
+        }
+
         // 2. THINK
         recordTrace(
           `Step ${stepIndex + 1}${stageTag} · Thinking`,
@@ -1061,6 +1419,12 @@ function createAutonomousRuntime({
             throw Error("Configure a local or cloud model endpoint in Settings before running this job.");
           }
         } else {
+          const knowledgeHits = searchKnowledge(
+            memory,
+            `${job.name} ${job.playbook?.goal || ""} ${curStage?.title || ""} ${curStage?.intent || ""}`,
+            { limit: 3, recordUse: stepIndex === 0 },
+          );
+          const knowledgeBlock = formatKnowledgeForPrompt(knowledgeHits, { maxChars: 650 });
           const userContent = [
             {
               type: "text",
@@ -1073,6 +1437,7 @@ function createAutonomousRuntime({
                 recoveryHint,
                 autonomyMode,
                 stageTracker,
+                knowledgeBlock,
               }),
             },
           ];
@@ -1176,6 +1541,7 @@ function createAutonomousRuntime({
           : Array.isArray(decision.doneStages)
             ? decision.doneStages
             : [];
+        const markedCurrentDoneByIds = !!(curStage && decisionDoneStages.includes(curStage.id));
 
         applyMemoryOps(memory, run.id, jobId, decisionMem);
         const action = plannedActions[0];
@@ -1556,7 +1922,10 @@ function createAutonomousRuntime({
               }
             }
 
-            lastExecRes = await executeAction(job, batchAct, autonomyMode, beforeFrame);
+            lastExecRes = await executeAction(job, batchAct, autonomyMode, beforeFrame, {
+              llmConfig,
+              runId: run.id,
+            });
             executedActions.push(batchAct);
             if (lastExecRes.utilityResult !== undefined) {
               memory.memorySet(run.id, jobId, "_last_utility_result", lastExecRes.utilityResult);
@@ -1596,7 +1965,7 @@ function createAutonomousRuntime({
             }
           }
 
-          const guiActions = executedActions.filter((a) => !UTILITY_TYPES.has(a.type));
+          const guiActions = executedActions.filter((a) => !UTILITY_TYPES.has(a.type) && a.type !== "web_search");
           const allUtilities = executedActions.length > 0 && guiActions.length === 0;
           let afterFrame = beforeFrame;
           let waitedMs = 0;
@@ -1638,14 +2007,39 @@ function createAutonomousRuntime({
             lastPrematureStageId = null;
             recoveryHint = "";
 
-            if (stageTracker.hasStages() && decision.stageStatus === "completed") {
-              const newly = stageTracker.markCompleted();
+            const boundActions = bindSemanticActions(executedActions, beforeFrame);
+            if (curStage && boundActions.length > 0) {
+              trackedStageActions = [...trackedStageActions, ...boundActions].slice(-MAX_BATCH_ACTIONS);
+            }
+
+            const stageCompletedNow =
+              stageTracker.hasStages() &&
+              (decision.stageStatus === "completed" || markedCurrentDoneByIds);
+            if (stageCompletedNow && curStage) {
+              const newly = stageTracker.markCompleted([curStage.id]);
               if (newly.length) {
                 memory.memorySet(run.id, jobId, "_stage_progress", stageTracker.snapshot());
                 recordTrace(
                   `Stage completed (${stageTracker.completed().length}/${stageTracker.stages.length})`,
                   stageTracker.progressLabel(),
                 );
+              }
+              if (
+                typeof memory.saveProcedure === "function" &&
+                trackedStageActions.length > 0 &&
+                !executedActions.some((a) => NON_CACHEABLE_ACTIONS.has(a.type))
+              ) {
+                const winHint = String(beforeFrame.activeWindow?.title || "")
+                  .split(/\s[-—|]\s/)
+                  .pop()
+                  .trim();
+                memory.saveProcedure({
+                  jobId,
+                  stageId: curStage.id,
+                  windowHint: winHint,
+                  actions: trackedStageActions,
+                });
+                trackedStageActions = [];
               }
             }
 
@@ -1818,4 +2212,6 @@ module.exports = {
   createAutonomousRuntime,
   RUNTIME_SYSTEM_PROMPT,
   normalizeDecisionActions,
+  bindSemanticActions,
+  resolveProcedureActions,
 };

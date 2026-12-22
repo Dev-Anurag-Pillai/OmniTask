@@ -145,6 +145,35 @@ CREATE TABLE IF NOT EXISTS settings (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS knowledge_entries (
+  id TEXT PRIMARY KEY,
+  topic TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'general',
+  keywords TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'builtin',
+  source_url TEXT,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS learned_procedures (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  stage_id TEXT NOT NULL,
+  window_hint TEXT NOT NULL DEFAULT '',
+  actions_json TEXT NOT NULL DEFAULT '[]',
+  success_count INTEGER NOT NULL DEFAULT 0,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(job_id, stage_id),
+  FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_job ON messages(job_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_rules_job ON learned_rules(job_id, active);
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, started_at DESC);
@@ -152,6 +181,8 @@ CREATE INDEX IF NOT EXISTS idx_steps_run ON run_steps(run_id, step_index);
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_schedules_enabled ON schedules(enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_queue_state ON queue_items(state, enqueued_at);
+CREATE INDEX IF NOT EXISTS idx_knowledge_cat ON knowledge_entries(category, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_procedures_job ON learned_procedures(job_id);
 `;
 
 // Wraps Node's built-in node:sqlite (DatabaseSync) when available, with atomic
@@ -171,6 +202,7 @@ function openDatabase(dbPath = ":memory:") {
 
   if (sqliteMod?.DatabaseSync) {
     const raw = new sqliteMod.DatabaseSync(dbPath);
+    raw.exec("PRAGMA busy_timeout = 5000;");
     if (!inMemory) {
       raw.exec("PRAGMA journal_mode = WAL;");
     }

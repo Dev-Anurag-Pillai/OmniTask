@@ -1,12 +1,34 @@
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Plus, Trash2, X } from "lucide-react";
+import { call } from "../api";
 import type {
   JobDetailPayload,
   JobRecord,
   PriorityLevel,
+  ProcedureRecord,
   ScheduleType,
   SkillStage,
 } from "../types";
+
+const DEFAULT_SCH_VALUES: Record<ScheduleType, string> = {
+  cron: "0 9 * * 1-5",
+  interval: "15",
+  once: "",
+  folder: "",
+  window: "",
+  chain: "",
+  webhook: "local-webhook",
+};
+
+const SCH_PLACEHOLDERS: Record<ScheduleType, string> = {
+  cron: "0 9 * * 1-5",
+  interval: "Minutes (e.g. 15)",
+  once: "",
+  folder: "C:\\Path\\To\\Watch",
+  window: "Window title substring",
+  chain: "",
+  webhook: "local-webhook",
+};
 
 type InspectorTab = "playbook" | "memory" | "rules" | "schedule";
 
@@ -49,6 +71,7 @@ export function Inspector({
   const [maxSteps, setMaxSteps] = useState<number>(detail.job.maxSteps || 25);
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
   const [saveNote, setSaveNote] = useState("");
+  const [procedures, setProcedures] = useState<ProcedureRecord[]>([]);
   const [newSituation, setNewSituation] = useState("");
   const [newBehavior, setNewBehavior] = useState("");
   const [schType, setSchType] = useState<ScheduleType>("cron");
@@ -65,6 +88,9 @@ export function Inspector({
     setStages(detail.job.playbook.stages || []);
     setMaxSteps(detail.job.maxSteps || 25);
     setSaveNote("");
+    call<ProcedureRecord[]>("omnitask:procedures:list", { jobId: detail.job.id })
+      .then((list) => setProcedures(list || []))
+      .catch(() => setProcedures([]));
   }, [detail.job.id, detail.job.updatedAt]);
 
   const memoryEntries = Object.entries(detail.workingMemory?.entries || {});
@@ -225,6 +251,28 @@ export function Inspector({
                 onChange={(e) => setMaxSteps(Number(e.target.value))}
               />
             </div>
+
+            {stages.length > 0 && (
+              <div className="row-between list-item" style={{ flexDirection: "row", alignItems: "center", padding: "8px 10px" }}>
+                <span className="small muted">
+                  Cached fast-path stages:{" "}
+                  <strong className="mono">
+                    {procedures.filter((p) => p.successCount >= 1 && p.failCount < 2).length}/{stages.length}
+                  </strong>
+                </span>
+                {procedures.length > 0 && (
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    onClick={async () => {
+                      await call("omnitask:procedures:clear", { jobId: detail.job.id });
+                      setProcedures([]);
+                    }}
+                  >
+                    Reset cache
+                  </button>
+                )}
+              </div>
+            )}
 
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
               <div className="row-between">
@@ -439,7 +487,11 @@ export function Inspector({
               <select
                 className="input"
                 value={schType}
-                onChange={(e) => setSchType(e.target.value as ScheduleType)}
+                onChange={(e) => {
+                  const next = e.target.value as ScheduleType;
+                  setSchType(next);
+                  setSchValue(DEFAULT_SCH_VALUES[next]);
+                }}
               >
                 <option value="cron">Cron schedule</option>
                 <option value="interval">Interval (minutes)</option>
@@ -472,6 +524,7 @@ export function Inspector({
                   className="input"
                   type={schType === "once" ? "datetime-local" : "text"}
                   value={schValue}
+                  placeholder={SCH_PLACEHOLDERS[schType]}
                   onChange={(e) => setSchValue(e.target.value)}
                 />
               </div>

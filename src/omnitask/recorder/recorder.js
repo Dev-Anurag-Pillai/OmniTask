@@ -148,9 +148,10 @@ function createWatchRecorder({
     stopPromise = (async () => {
       try {
         const cfg = llmConfig !== undefined ? llmConfig : getLlmConfig();
+        const isLocal = cfg && ["ollama", "lmstudio", "local_gguf"].includes(cfg.protocol);
         const effectiveCfg =
           cfg && cfg.protocol && cfg.model
-            ? { ...cfg, timeoutMs: 15000, maxRetries: 0 }
+            ? { ...cfg, timeoutMs: isLocal ? 60_000 : 20_000, maxRetries: 0 }
             : undefined;
         const { job, compiled } = await compiler.compileAndMerge({
           jobId: active.jobId,

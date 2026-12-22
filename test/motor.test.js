@@ -601,3 +601,25 @@ test("Ollama router disables thinking by default, retries without think on HTTP 
   );
   assert.equal(timeoutCalls, 1);
 });
+
+test("apps.findInstalledShortcut matches aliases and launchApp enforces safe HTTPS URLs", async () => {
+  const { findInstalledShortcut, createAppsAdapter } = require("../src/omnitask/motor/apps");
+  const sample = [
+    { name: "Microsoft Excel", key: "microsoft excel", path: "C:\\Excel.lnk" },
+    { name: "Ulaa Browser", key: "ulaa browser", path: "C:\\Ulaa.lnk" },
+    { name: "Visual Studio Code", key: "visual studio code", path: "C:\\Code.lnk" },
+  ];
+  assert.equal(findInstalledShortcut("excel", sample)?.name, "Microsoft Excel");
+  assert.equal(findInstalledShortcut("browser", sample)?.name, "Ulaa Browser");
+  assert.equal(findInstalledShortcut("vscode", sample)?.name, "Visual Studio Code");
+  assert.equal(findInstalledShortcut("nonexistent_xyz", sample), null);
+
+  const opened = [];
+  const adapter = createAppsAdapter({ openExternal: async (uri) => opened.push(uri) });
+  await adapter.launchApp("https://example.com/portal");
+  assert.deepEqual(opened, ["https://example.com/portal"]);
+
+  await assert.rejects(() => adapter.launchApp("http://insecure.example"), /not found|not allowlisted/i);
+  await assert.rejects(() => adapter.launchApp("https://user:pass@example.com"), /not allowlisted/i);
+  await assert.rejects(() => adapter.launchApp("javascript:alert(1)"), /not found|not allowlisted/i);
+});

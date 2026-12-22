@@ -1,11 +1,99 @@
 const { spawn } = require("node:child_process");
-const { existsSync } = require("node:fs");
+const { existsSync, readdirSync } = require("node:fs");
 const path = require("node:path");
 const { windowsApps, openWindowsApp } = require("../../../app/windows-apps");
 const { programs } = require("../../../app/commands");
 
 const SAFE_URI_SCHEMES =
   /^(?:ms-settings|mailto|ms-clock|ms-calculator|microsoft\.windows\.camera|ms-photos|ms-windows-store|windowsdefender|ms-screenclip):[a-z0-9._/?=&%-]*$/i;
+const SAFE_HTTPS_URL = /^https:\/\/[^\s"'<>\\]+$/i;
+
+const COMMON_APP_ALIASES = Object.freeze({
+  word: ["word", "microsoft word"],
+  excel: ["excel", "microsoft excel"],
+  powerpoint: ["powerpoint", "microsoft powerpoint"],
+  outlook: ["outlook", "microsoft outlook"],
+  browser: ["google chrome", "microsoft edge", "brave", "firefox", "ulaa", "opera"],
+  files: ["file explorer", "explorer"],
+  explorer: ["file explorer", "explorer"],
+  terminal: ["windows terminal", "powershell"],
+  powershell: ["windows powershell", "powershell"],
+  cmd: ["command prompt", "cmd"],
+  vscode: ["visual studio code", "code"],
+  code: ["visual studio code", "code"],
+});
+
+let cachedShortcuts = null;
+let cacheTimestamp = 0;
+
+function scanStartMenuShortcuts({ maxDepth = 3, maxItems = 400 } = {}) {
+  if (process.platform !== "win32") return [];
+  if (cachedShortcuts && Date.now() - cacheTimestamp < 300_000) return cachedShortcuts;
+
+  const roots = [
+    path.join(process.env.ProgramData || "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs"),
+    process.env.APPDATA
+      ? path.join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs")
+      : "",
+  ].filter(Boolean);
+
+  const found = [];
+  const seenNames = new Set();
+
+  function walk(dir, depth) {
+    if (depth > maxDepth || found.length >= maxItems || !existsSync(dir)) return;
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (found.length >= maxItems) break;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (entry.isFile() && /\.lnk$/i.test(entry.name)) {
+        const displayName = entry.name.replace(/\.lnk$/i, "").trim();
+        const key = displayName.toLowerCase();
+        // Skip uninstallers and help links.
+        if (!displayName || /uninstall|readme|help|release notes|documentation/i.test(displayName)) continue;
+        if (seenNames.has(key)) continue;
+        seenNames.add(key);
+        found.push({ name: displayName, key, path: full });
+      }
+    }
+  }
+
+  for (const r of roots) walk(r, 0);
+  found.sort((a, b) => a.name.localeCompare(b.name));
+  cachedShortcuts = found;
+  cacheTimestamp = Date.now();
+  return found;
+}
+
+function findInstalledShortcut(target, list = scanStartMenuShortcuts()) {
+  const q = String(target || "").trim().toLowerCase();
+  if (!q || q.length < 2) return null;
+  const exact = list.find((s) => s.key === q);
+  if (exact) return exact;
+
+  if (Object.hasOwn(COMMON_APP_ALIASES, q)) {
+    for (const alias of COMMON_APP_ALIASES[q]) {
+      const match =
+        list.find((s) => s.key === alias) ||
+        list.find((s) => s.key.includes(alias));
+      if (match) return match;
+    }
+  }
+
+  // Prefer prefix match, then clean substring match.
+  return (
+    list.find((s) => s.key.startsWith(q)) ||
+    list.find((s) => s.key.includes(q)) ||
+    null
+  );
+}
 
 let win32Bindings = null;
 
@@ -192,7 +280,17 @@ function createAppsAdapter({
   }
 
   async function launchUri(uri) {
-    if (!SAFE_URI_SCHEMES.test(uri)) {
+    const isSafeScheme = SAFE_URI_SCHEMES.test(uri);
+    let isSafeHttps = false;
+    if (!isSafeScheme && SAFE_HTTPS_URL.test(uri)) {
+      try {
+        const parsed = new URL(uri);
+        isSafeHttps = parsed.protocol === "https:" && !parsed.username && !parsed.password;
+      } catch {
+        isSafeHttps = false;
+      }
+    }
+    if (!isSafeScheme && !isSafeHttps) {
       throw Error(`URI scheme is not allowlisted: ${uri}`);
     }
     if (typeof openExternal === "function") {
@@ -216,6 +314,25 @@ function createAppsAdapter({
     throw Error("Unable to open system URI on this platform.");
   }
 
+  function listInstalledApps() {
+    return scanStartMenuShortcuts().map((s) => ({ name: s.name, path: s.path }));
+  }
+
+  async function launchShortcut(shortcut) {
+    const explorer = path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe");
+    const child = spawn(explorer, [shortcut.path], {
+      detached: true,
+      stdio: "ignore",
+      shell: false,
+    });
+    await new Promise((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", reject);
+    });
+    child.unref();
+    return { launched: true, name: shortcut.name };
+  }
+
   async function launchApp(target, args = []) {
     if (typeof target !== "string" || !target.trim()) {
       throw Error("Application target must be a non-empty string.");
@@ -229,8 +346,8 @@ function createAppsAdapter({
 
     const lower = cleanTarget.toLowerCase();
 
-    // 1. Allowlisted OS URI schemes (e.g. ms-settings:, ms-clock:, mailto:)
-    if (SAFE_URI_SCHEMES.test(cleanTarget)) {
+    // 1. Allowlisted OS URI schemes or safe HTTPS URLs (e.g. ms-settings:, https://...)
+    if (SAFE_URI_SCHEMES.test(cleanTarget) || SAFE_HTTPS_URL.test(cleanTarget)) {
       return launchUri(cleanTarget);
     }
 
@@ -244,16 +361,27 @@ function createAppsAdapter({
 
     // 3. Standard installed Windows apps (chrome, edge, word, excel, vscode, whatsapp, teams)
     if (process.platform === "win32" && windowsApps.includes(lower) && safeArgs.length === 0) {
-      const name = await knownLauncher(lower);
-      return { launched: true, name: name || lower };
+      try {
+        const name = await knownLauncher(lower);
+        if (name) return { launched: true, name };
+      } catch {
+        // Fall through to Start Menu discovery.
+      }
     }
 
     // 4. Direct executable path or Windows System32 binary (never via shell)
     const exePath = resolveWindowsExecutable(cleanTarget);
-    if (!exePath) {
-      throw Error(`Application not found: ${path.basename(cleanTarget)}`);
+    if (exePath) {
+      return launchExecutable(exePath, safeArgs);
     }
-    return launchExecutable(exePath, safeArgs);
+
+    // 5. Dynamic Start Menu shortcut discovery (any installed browser, Office app, tool, etc.)
+    if (process.platform === "win32" && safeArgs.length === 0) {
+      const shortcut = findInstalledShortcut(cleanTarget);
+      if (shortcut) return launchShortcut(shortcut);
+    }
+
+    throw Error(`Application not found: ${path.basename(cleanTarget)}`);
   }
 
   async function launchExecutable(exePath, safeArgs) {
@@ -271,7 +399,7 @@ function createAppsAdapter({
     return { launched: true, name: path.basename(exePath) };
   }
 
-  return { listWindows, getActiveWindow, focusWindow, launchApp };
+  return { listWindows, getActiveWindow, focusWindow, launchApp, listInstalledApps };
 }
 
-module.exports = { createAppsAdapter, listWindowsWin32 };
+module.exports = { createAppsAdapter, listWindowsWin32, findInstalledShortcut, scanStartMenuShortcuts };

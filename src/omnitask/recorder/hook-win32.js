@@ -109,6 +109,9 @@ function startWin32InputHook(onEvent) {
     },
   );
   let stopped = false;
+  child.on("error", (err) => {
+    if (!stopped) console.error("[OmniTask Recorder] Hook spawn error:", err.message);
+  });
   child.stderr.on("data", (chunk) => {
     const text = chunk.toString("utf8").trim();
     if (text && !stopped) console.error("[OmniTask Recorder]", text.slice(0, 300));

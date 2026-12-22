@@ -645,6 +645,204 @@ function createMemoryStore(db) {
     return out;
   }
 
+  // -------- Knowledge Base (Built-in OS Literacy + Learned Web Research) --------
+  function mapKnowledge(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      topic: row.topic,
+      category: row.category,
+      keywords: row.keywords,
+      content: row.content,
+      source: row.source,
+      sourceUrl: row.source_url || null,
+      useCount: row.use_count || 0,
+      lastUsedAt: row.last_used_at || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function upsertKnowledge({
+    id,
+    topic,
+    category = "general",
+    keywords = "",
+    content,
+    source = "user",
+    sourceUrl = null,
+    preserveUserEdits = false,
+  }) {
+    const cleanTopic = String(topic || "").trim().slice(0, 160);
+    const cleanContent = String(content || "").trim().slice(0, 4000);
+    if (!cleanTopic || !cleanContent) throw Error("Knowledge entry requires topic and content.");
+    const existing = db.get(
+      "SELECT * FROM knowledge_entries WHERE lower(topic) = lower(?) LIMIT 1",
+      cleanTopic,
+    );
+    const ts = nowIso();
+    if (existing) {
+      if (preserveUserEdits && existing.source === "user") return mapKnowledge(existing);
+      db.run(
+        `UPDATE knowledge_entries
+         SET category = ?, keywords = ?, content = ?, source = ?, source_url = ?, updated_at = ?
+         WHERE id = ?`,
+        String(category || existing.category).trim(),
+        String(keywords || existing.keywords).trim().toLowerCase(),
+        cleanContent,
+        String(source || existing.source).trim(),
+        sourceUrl ?? existing.source_url,
+        ts,
+        existing.id,
+      );
+      return mapKnowledge(db.get("SELECT * FROM knowledge_entries WHERE id = ?", existing.id));
+    }
+    const newId = id || uid("knw");
+    db.run(
+      `INSERT INTO knowledge_entries (id, topic, category, keywords, content, source, source_url, use_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      newId,
+      cleanTopic,
+      String(category || "general").trim(),
+      String(keywords || cleanTopic).trim().toLowerCase(),
+      cleanContent,
+      String(source || "user").trim(),
+      sourceUrl || null,
+      ts,
+      ts,
+    );
+    return mapKnowledge(db.get("SELECT * FROM knowledge_entries WHERE id = ?", newId));
+  }
+
+  function listKnowledge({ category, search } = {}) {
+    const clauses = [];
+    const params = [];
+    if (category) {
+      clauses.push("category = ?");
+      params.push(category);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = db
+      .all(`SELECT * FROM knowledge_entries ${where} ORDER BY use_count DESC, updated_at DESC`, ...params)
+      .map(mapKnowledge);
+    const q = String(search || "").trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (r) =>
+        r.topic.toLowerCase().includes(q) ||
+        r.keywords.toLowerCase().includes(q) ||
+        r.content.toLowerCase().includes(q),
+    );
+  }
+
+  function markKnowledgeUsed(id) {
+    db.run(
+      "UPDATE knowledge_entries SET use_count = use_count + 1, last_used_at = ? WHERE id = ?",
+      nowIso(),
+      id,
+    );
+  }
+
+  function deleteKnowledge(id) {
+    return (db.run("DELETE FROM knowledge_entries WHERE id = ?", id)?.changes || 0) > 0;
+  }
+
+  // -------- Verified Fast-Path Procedure Memory (Repeated Job Acceleration) --------
+  function mapProcedure(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      jobId: row.job_id,
+      stageId: row.stage_id,
+      windowHint: row.window_hint || "",
+      actions: safeParse(row.actions_json, []),
+      successCount: row.success_count || 0,
+      failCount: row.fail_count || 0,
+      lastUsedAt: row.last_used_at || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function saveProcedure({ jobId, stageId, windowHint = "", actions = [] }) {
+    if (!jobId || !stageId || !Array.isArray(actions) || !actions.length) return null;
+    const ts = nowIso();
+    const existing = db.get(
+      "SELECT * FROM learned_procedures WHERE job_id = ? AND stage_id = ?",
+      jobId,
+      stageId,
+    );
+    const cleanHint = String(windowHint || "").trim().toLowerCase().slice(0, 80);
+    if (existing) {
+      db.run(
+        `UPDATE learned_procedures
+         SET window_hint = ?, actions_json = ?, success_count = success_count + 1, fail_count = 0, last_used_at = ?, updated_at = ?
+         WHERE id = ?`,
+        cleanHint,
+        JSON.stringify(actions),
+        ts,
+        ts,
+        existing.id,
+      );
+      return mapProcedure(db.get("SELECT * FROM learned_procedures WHERE id = ?", existing.id));
+    }
+    const id = uid("proc");
+    db.run(
+      `INSERT INTO learned_procedures (id, job_id, stage_id, window_hint, actions_json, success_count, fail_count, last_used_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`,
+      id,
+      jobId,
+      stageId,
+      cleanHint,
+      JSON.stringify(actions),
+      ts,
+      ts,
+      ts,
+    );
+    return mapProcedure(db.get("SELECT * FROM learned_procedures WHERE id = ?", id));
+  }
+
+  function getProcedure(jobId, stageId) {
+    return mapProcedure(
+      db.get("SELECT * FROM learned_procedures WHERE job_id = ? AND stage_id = ?", jobId, stageId),
+    );
+  }
+
+  function listProcedures(jobId) {
+    return db
+      .all("SELECT * FROM learned_procedures WHERE job_id = ? ORDER BY updated_at DESC", jobId)
+      .map(mapProcedure);
+  }
+
+  function recordProcedureOutcome(jobId, stageId, ok) {
+    const ts = nowIso();
+    if (ok) {
+      db.run(
+        `UPDATE learned_procedures
+         SET success_count = success_count + 1, fail_count = 0, last_used_at = ?, updated_at = ?
+         WHERE job_id = ? AND stage_id = ?`,
+        ts,
+        ts,
+        jobId,
+        stageId,
+      );
+    } else {
+      db.run(
+        `UPDATE learned_procedures
+         SET fail_count = fail_count + 1, updated_at = ?
+         WHERE job_id = ? AND stage_id = ?`,
+        ts,
+        jobId,
+        stageId,
+      );
+    }
+    return getProcedure(jobId, stageId);
+  }
+
+  function clearProcedures(jobId) {
+    return (db.run("DELETE FROM learned_procedures WHERE job_id = ?", jobId)?.changes || 0) > 0;
+  }
+
   return {
     emptyPlaybook,
     createJob,
@@ -685,6 +883,15 @@ function createMemoryStore(db) {
     getSetting,
     setSetting,
     listAllSettings,
+    upsertKnowledge,
+    listKnowledge,
+    markKnowledgeUsed,
+    deleteKnowledge,
+    saveProcedure,
+    getProcedure,
+    listProcedures,
+    recordProcedureOutcome,
+    clearProcedures,
   };
 }
 

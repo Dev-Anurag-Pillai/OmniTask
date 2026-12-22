@@ -395,8 +395,17 @@ function StudioApp() {
           onRerunJob={async (jobId) => {
             setSelectedJobId(jobId);
             setActiveTab("jobs");
-            await call("omnitask:runtime:run", { jobId });
-            await refreshAll();
+            setLiveSteps([]);
+            setIsRunning(true);
+            try {
+              await call("omnitask:runtime:run", { jobId });
+            } catch (err) {
+              setInterruptBanner((err as Error).message);
+            } finally {
+              setIsRunning(false);
+              await refreshAll();
+              await loadJobDetail(jobId);
+            }
           }}
         />
       )}
@@ -410,6 +419,8 @@ function StudioApp() {
           theme={theme}
           startAtLogin={boot.settings.startAtLogin}
           hideWindowDuringRuns={boot.settings.hideWindowDuringRuns}
+          allowWebResearch={boot.settings.allowWebResearch ?? true}
+          enableFastPath={boot.settings.enableFastPath ?? true}
           hotkey={boot.settings.hotkey}
           interactionPrefs={boot.settings.interactionPrefs}
           sidebarOpen={sidebarOpen}

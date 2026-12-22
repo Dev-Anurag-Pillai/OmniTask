@@ -1,4 +1,5 @@
 const { uid } = require("./db");
+const { searchKnowledge, formatKnowledgeForPrompt } = require("./knowledge");
 
 function extractJsonObject(rawText) {
   const text = String(rawText || "").trim();
@@ -159,11 +160,12 @@ function fallbackCompile(existingPlaybook, instruction) {
 }
 
 const COMPILER_SYSTEM_PROMPT = `You are OmniTask's generalized Skill Compiler.
-Convert natural human teaching instructions into a completely domain-agnostic Living Skill Playbook.
-NEVER invent hardcoded domain templates or brittle screen coordinates.
-Preserve all existing stages and rules when updating an existing playbook; merge new stages or refine matching ones.
-IMPORTANT: Keep "playbook.goal" describing the ENTIRE end-to-end workflow across ALL stages — NEVER narrow or overwrite it to just the newest added stage.
-Ask at most 1-2 brief clarifying questions ONLY when genuine ambiguity prevents safe autonomous execution.
+Convert natural, everyday human teaching instructions into a clean, domain-agnostic Living Skill Playbook — just like training a smart human who ALREADY knows how to operate Windows, File Explorer, installed browsers, MS Office (Word, Excel, PowerPoint), email, and keyboard shortcuts.
+- NEVER create tiny micro-click stages like "click Start button", "type app name", "click app icon" — compress them into clean semantic stages (e.g., "Open target app/URL", "Switch account if needed", "Process items in folder").
+- NEVER invent hardcoded domain templates or brittle screen coordinates.
+- Preserve all existing stages and rules when updating an existing playbook; merge new stages or refine matching ones.
+- Keep "playbook.goal" describing the ENTIRE end-to-end workflow across ALL stages — NEVER narrow or overwrite it to just the newest added stage.
+- Ask at most 1-2 brief clarifying questions ONLY when genuine ambiguity prevents safe autonomous execution.
 
 Return ONLY valid JSON matching this exact shape:
 {
@@ -211,13 +213,21 @@ function createSkillCompiler({ llm, memory } = {}) {
         .map((m) => `${m.role}: ${m.content}`)
         .join("\n");
 
+      const knownText = formatKnowledgeForPrompt(
+        searchKnowledge(memory, `${job.name} ${job.playbook?.goal || ""} ${text}`, { limit: 3 }),
+        { maxChars: 650 },
+      );
+
       const prompt = [
         `Current Job Name: ${job.name}`,
+        knownText ? `Baseline OS & Learned Knowledge (assume OmniTask already knows these):\n${knownText}` : "",
         `Current Living Skill Playbook JSON:\n${JSON.stringify(job.playbook, null, 2)}`,
         `Active Permanent Rules:\n${existingRules.map((r) => `- WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)"}`,
         `Recent Conversation:\n${history}`,
         `New Human Instruction:\n${text}`,
-      ].join("\n\n");
+      ]
+        .filter(Boolean)
+        .join("\n\n");
 
       try {
         const isLocal = ["ollama", "lmstudio", "local_gguf"].includes(llmConfig.protocol);

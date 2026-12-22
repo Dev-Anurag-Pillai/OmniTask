@@ -19,6 +19,7 @@ function createWorkdayScheduler({
       const result = await runtime.runJob({
         jobId: item.jobId,
         triggerSource: item.triggerReason,
+        autonomyModeOverride: item.autonomyModeOverride,
         llmConfig: getLlmConfig(),
         abortSignal: item.abortSignal,
         seedMemory: item.payload && Object.keys(item.payload).length ? { trigger_payload: item.payload } : undefined,
@@ -49,9 +50,9 @@ function createWorkdayScheduler({
     }
   }
 
-  function triggerSchedule(scheduleId, payload = {}, reasonOverride) {
+  function triggerSchedule(scheduleId, payload = {}, reasonOverride, { allowDisabled = false } = {}) {
     const s = memory.getSchedule(scheduleId);
-    if (!s || !s.enabled) return null;
+    if (!s || (!s.enabled && !allowDisabled)) return null;
     return arbiter.enqueue({
       jobId: s.jobId,
       scheduleId: s.id,
@@ -63,12 +64,16 @@ function createWorkdayScheduler({
     });
   }
 
-  function enqueueManualJob(jobId, { priority = "critical", triggerReason = "manual", payload = {} } = {}) {
+  function enqueueManualJob(
+    jobId,
+    { priority = "critical", triggerReason = "manual", autonomyModeOverride, payload = {} } = {},
+  ) {
     return arbiter.enqueue({
       jobId,
       scheduleId: null,
       priority,
       triggerReason,
+      autonomyModeOverride,
       allowWhenPaused: true,
       payload,
     });
@@ -110,11 +115,12 @@ function createWorkdayScheduler({
     for (const s of due) {
       triggered++;
       const nextRunAt = s.type === "once" ? null : computeNextRunAt(s, now);
+      // Enqueue before disabling `once` schedules so triggerSchedule sees and runs it.
+      triggerSchedule(s.id, { scheduledFor: s.nextRunAt }, `schedule:${s.type}`, { allowDisabled: true });
       memory.updateSchedule(s.id, {
         nextRunAt,
         enabled: s.type === "once" ? false : s.enabled,
       });
-      triggerSchedule(s.id, { scheduledFor: s.nextRunAt }, `schedule:${s.type}`);
     }
     if (triggered) onUpdate(getStatus());
     return triggered;

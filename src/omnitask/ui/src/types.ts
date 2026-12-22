@@ -182,6 +182,33 @@ export interface InteractionPrefs {
   typingJitter: number;
 }
 
+export interface KnowledgeEntry {
+  id: string;
+  topic: string;
+  category: string;
+  keywords: string;
+  content: string;
+  source: string;
+  sourceUrl: string | null;
+  useCount: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProcedureRecord {
+  id: string;
+  jobId: string;
+  stageId: string;
+  windowHint: string;
+  actions: Array<Record<string, unknown>>;
+  successCount: number;
+  failCount: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BootstrapPayload {
   version: string;
   platform: string;
@@ -203,6 +230,8 @@ export interface BootstrapPayload {
     defaultAutonomyMode: AutonomyMode;
     hasCompletedOnboarding: boolean;
     hideWindowDuringRuns: boolean;
+    allowWebResearch: boolean;
+    enableFastPath: boolean;
     interactionPrefs: InteractionPrefs;
   };
 }

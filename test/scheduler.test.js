@@ -114,3 +114,45 @@ test("Folder watcher handles Windows temp paths cleanly without crashing", async
   fs.rmSync(dir, { recursive: true, force: true });
   assert.equal(fired, true);
 });
+
+test("Once schedule fires before disabling itself and manual autonomyModeOverride does not mutate job row", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({ name: "One-Shot Check", autonomyMode: "supervised" });
+
+  const seenModes = [];
+  const fakeRuntime = {
+    runJob: async ({ autonomyModeOverride }) => {
+      seenModes.push(autonomyModeOverride || memory.getJob(job.id).autonomyMode);
+      return { run: { status: "completed" } };
+    },
+  };
+  const scheduler = createWorkdayScheduler({ memory, runtime: fakeRuntime, tickMs: 60_000 });
+
+  const sch = scheduler.addSchedule({
+    jobId: job.id,
+    type: "once",
+    config: { runAt: new Date(Date.now() - 2000).toISOString() },
+    priority: "normal",
+    nextRunAt: new Date(Date.now() - 2000).toISOString(),
+  });
+
+  const fired = scheduler.tick(new Date());
+  assert.equal(fired, 1, "Due 'once' schedule MUST fire before being disabled");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(seenModes.length, 1);
+  assert.equal(memory.getSchedule(sch.id).enabled, false, "Once schedule must be disabled after firing");
+
+  // Manual dry-run override must NOT mutate jobs.autonomy_mode in SQLite
+  const q = scheduler.enqueueManualJob(job.id, {
+    priority: "critical",
+    triggerReason: "manual:dry_run",
+    autonomyModeOverride: "dry_run",
+  });
+  await q.promise;
+  assert.equal(seenModes[1], "dry_run");
+  assert.equal(memory.getJob(job.id).autonomyMode, "supervised");
+
+  await scheduler.stop();
+  db.close();
+});

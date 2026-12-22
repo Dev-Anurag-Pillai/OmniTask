@@ -61,6 +61,7 @@ function createResourceArbiter({
     scheduleId = null,
     priority = "normal",
     triggerReason = "manual",
+    autonomyModeOverride,
     maxRuntimeMs = 600_000,
     retryPolicy = { maxRetries: 0, backoffMs: 1000 },
     payload = {},
@@ -79,6 +80,7 @@ function createResourceArbiter({
       scheduleId,
       priority: PRIORITY_RANK[priority] !== undefined ? priority : "normal",
       triggerReason,
+      autonomyModeOverride,
       maxRuntimeMs: Math.max(100, Number(maxRuntimeMs) || 600_000),
       retryPolicy: {
         maxRetries: Math.max(0, Number(retryPolicy?.maxRetries) || 0),

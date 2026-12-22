@@ -574,6 +574,8 @@ test("12-stage playbook blocks premature done after Stage 1, executes all 12 sta
   assert.equal(res.run.summary, "Completed all 12 stages.");
 
   // Stubborn model returning done 3x in a row with pending stages logs an incident instead of silently succeeding.
+  // Clear fast-path procedures cached by Run 1 so this checks an uncached stubborn model.
+  memory.clearProcedures(job.id);
   const stubbornRes = await runtime.runJob({
     jobId: job.id,
     llmConfig: {
@@ -772,6 +774,179 @@ test("Runtime blocks self-window clicks, protects internal _ memory keys, and re
   assert.ok(hintsSeen.some((h) => h.includes("Application not found: missing_app")));
   const latestMem = memory.memorySnapshot(res.run.id);
   assert.equal(typeof latestMem._stage_progress, "object", "Internal _stage_progress must never be overwritten by LLM");
+  db.close();
+});
+
+test("Verified fast-path procedure replay skips LLM calls on repeat runs and falls back to AI when verification fails", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({
+    name: "Repeated App Workflow",
+    autonomyMode: "autonomous",
+    maxSteps: 6,
+    playbook: {
+      goal: "Open app and submit shortcut",
+      context: "",
+      stages: [
+        { id: "fp1", title: "Open target app", intent: "Launch window", guidance: "", verifyCondition: "Window visible", parameters: [] },
+      ],
+      adaptabilityNotes: [],
+      errorPolicy: "",
+    },
+  });
+
+  let llmCalls = 0;
+  let frameTick = 0;
+  let shouldChangeFrame = true;
+  const pressed = [];
+  const motor = createOmniMotor({
+    driver: {
+      press: async (k) => pressed.push(k),
+      click: async () => {},
+      move: async () => {},
+      cursorPixels: () => ({ x: 0, y: 0 }),
+    },
+    wait: async () => {},
+  });
+  motor.captureScreen = async () => {
+    const id = shouldChangeFrame ? ++frameTick : 999;
+    return {
+      image: `data:image/jpeg;base64,F_${id}`,
+      activeWindow: { title: id === 999 ? "Unchanged" : `App ${id}` },
+      controls: [{ role: "button", name: "Continue", x: 500, y: 400 }],
+    };
+  };
+  motor.diffFrames = (a, b) => a === b;
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+
+  // Run 1: Uses LLM, completes stage fp1, and caches the verified procedure.
+  const run1 = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async ({ stepIndex }) => {
+        llmCalls++;
+        if (stepIndex === 0) {
+          return {
+            thought: "Press shortcut to open target",
+            stageStatus: "completed",
+            actions: [{ type: "press", text: "meta+i" }],
+          };
+        }
+        return {
+          thought: "Stage completed",
+          actions: [{ type: "done", summary: "Opened target." }],
+        };
+      },
+    },
+  });
+  assert.equal(run1.run.status, "completed");
+  assert.equal(llmCalls, 2);
+  assert.equal(memory.listProcedures(job.id).length, 1);
+
+  // Run 2: Replays cached fast-path with ZERO LLM calls!
+  const run2 = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async () => {
+        llmCalls++;
+        throw Error("LLM should NOT be called on verified fast-path replay!");
+      },
+    },
+  });
+  assert.equal(run2.run.status, "completed");
+  assert.equal(llmCalls, 2, "Repeat run must execute with 0 LLM calls");
+  assert.match(run2.steps[0].verifyDetail, /fast-path.*0 LLM call/);
+
+  // Run 3: Verification fails (screen unchanged) -> records failCount and falls back seamlessly to AI reasoning.
+  shouldChangeFrame = false;
+  let fallbackUsed = false;
+  const run3 = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async ({ recoveryHint }) => {
+        llmCalls++;
+        if (!fallbackUsed) {
+          fallbackUsed = true;
+          assert.match(recoveryHint, /Cached shortcut/i);
+          shouldChangeFrame = true;
+          return {
+            thought: "Fallback recovered via press",
+            stageStatus: "completed",
+            actions: [{ type: "press", text: "enter" }],
+          };
+        }
+        return {
+          thought: "Recovered and finished",
+          actions: [{ type: "done", summary: "Recovered." }],
+        };
+      },
+    },
+  });
+  assert.equal(fallbackUsed, true);
+  assert.equal(run3.run.status, "completed");
+  assert.equal(pressed.includes("enter"), true);
+  db.close();
+});
+
+test("Runtime web_search action checks local memory first, caches online result, and feeds prompt RESEARCH", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const { createResearcher } = require("../src/omnitask/brain/researcher");
+  let netCalls = 0;
+  const researcher = createResearcher({
+    memory,
+    request: async () => {
+      netCalls++;
+      return new Response(
+        JSON.stringify({ AbstractText: "Press Ctrl+Shift+L in spreadsheets to toggle AutoFilter." }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const job = memory.createJob({ name: "Filter Sheet", autonomyMode: "autonomous", maxSteps: 4 });
+  const motor = createOmniMotor({ wait: async () => {} });
+  motor.captureScreen = async () => ({
+    image: "",
+    activeWindow: { title: "Workbook" },
+    controls: [],
+  });
+  const runtime = createAutonomousRuntime({ motor, memory, researcher, wait: async () => {} });
+
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async ({ stepIndex, memoryEntries }) => {
+        if (stepIndex === 0) {
+          return {
+            thought: "Look up filter shortcut",
+            actions: [{ type: "web_search", query: "spreadsheet autofilter shortcut key" }],
+          };
+        }
+        assert.match(String(memoryEntries._last_research || ""), /Ctrl\+Shift\+L/);
+        return {
+          thought: "Got shortcut",
+          actions: [{ type: "done", summary: "Learned shortcut and finished." }],
+        };
+      },
+    },
+  });
+  assert.equal(res.run.status, "completed");
+  assert.equal(netCalls, 1);
+
+  // Saved permanently in SQLite knowledge_entries so subsequent lookup hits cache
+  const again = await researcher.researchAndRemember({ query: "spreadsheet autofilter shortcut key" });
+  assert.equal(again.cached, true);
+  assert.equal(netCalls, 1);
   db.close();
 });
 

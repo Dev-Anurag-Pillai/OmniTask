@@ -130,3 +130,105 @@ test("Skill Compiler surfaces LLM endpoint failures clearly instead of failing s
   assert.match(res.assistantReply, /HTTP 503/);
   db.close();
 });
+
+test("Built-in knowledge seeds idempotently, preserves user edits, ranks matches, and tracks useCount", () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const { seedBuiltinKnowledge, searchKnowledge, formatKnowledgeForPrompt } = require("../src/omnitask/brain/knowledge");
+
+  const count1 = seedBuiltinKnowledge(memory);
+  assert.ok(count1 >= 8);
+  const initialCount = memory.listKnowledge().length;
+  seedBuiltinKnowledge(memory);
+  assert.equal(memory.listKnowledge().length, initialCount, "Seeding must be idempotent");
+
+  // User customization on the same topic must survive re-seeding
+  memory.upsertKnowledge({
+    topic: "Spreadsheets (Excel / Calc / Sheets)",
+    category: "office",
+    keywords: "excel spreadsheet custom",
+    content: "Always use F12 and save as PDF in our archive.",
+    source: "user",
+  });
+  seedBuiltinKnowledge(memory);
+  const excelHits = searchKnowledge(memory, "open excel spreadsheet workbook", { limit: 2, recordUse: true });
+  assert.ok(excelHits.length >= 1);
+  assert.equal(excelHits[0].entry.source, "user");
+  assert.match(excelHits[0].entry.content, /F12/);
+  assert.equal(excelHits[0].entry.useCount, 1);
+
+  const formatted = formatKnowledgeForPrompt(excelHits, { maxChars: 400 });
+  assert.match(formatted, /Spreadsheets/);
+
+  const browserHits = searchKnowledge(memory, "switch tab in browser chrome", { limit: 2 });
+  assert.ok(browserHits.some((h) => h.entry.id === "knw_browsers"));
+  db.close();
+});
+
+test("Cache-first researcher serves local memory with 0 fetches, strips HTML/secrets, persists web answers, and handles offline gracefully", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const { seedBuiltinKnowledge } = require("../src/omnitask/brain/knowledge");
+  const { createResearcher, sanitizeQuery } = require("../src/omnitask/brain/researcher");
+  seedBuiltinKnowledge(memory);
+
+  assert.equal(sanitizeQuery("how to export sk-secret1234567890 table").includes("sk-secret"), false);
+
+  let fetchCalls = 0;
+  const mockRequest = async (url) => {
+    fetchCalls++;
+    if (url.includes("api.duckduckgo.com")) {
+      return new Response(JSON.stringify({ AbstractText: "", RelatedTopics: [] }), { status: 200 });
+    }
+    return new Response(
+      `<html><body>
+        <a class="result-link" href="https://example.com/guide">Freeze Panes &amp; Header Row</a>
+        <td class="result-snippet">Use <script>alert(1)</script>Alt+W+F+F to freeze top row in Calc sheets.</td>
+      </body></html>`,
+      { status: 200 },
+    );
+  };
+
+  const researcher = createResearcher({ memory, request: mockRequest });
+
+  // 1. Existing local knowledge hits memory directly with 0 network calls
+  const hit = await researcher.researchAndRemember({ query: "windows os window management shortcuts" });
+  assert.equal(hit.ok, true);
+  assert.equal(hit.cached, true);
+  assert.equal(hit.source, "memory");
+  assert.equal(fetchCalls, 0);
+
+  // 2. Unknown topic fetches online once, strips script tags/HTML, and stores permanently in SQLite
+  const learned = await researcher.researchAndRemember({ query: "freeze panes calc header row" });
+  assert.equal(learned.ok, true);
+  assert.equal(learned.cached, false);
+  assert.equal(learned.source, "web");
+  assert.equal(learned.summary.includes("<script>"), false);
+  assert.match(learned.summary, /Alt\+W\+F\+F/);
+  assert.equal(fetchCalls, 2); // JSON returned empty -> HTML lite fallback
+
+  // 3. Repeated query for the exact same task serves straight from memory with 0 extra network calls
+  const repeat = await researcher.researchAndRemember({ query: "freeze panes calc header row" });
+  assert.equal(repeat.ok, true);
+  assert.equal(repeat.cached, true);
+  assert.equal(repeat.source, "memory");
+  assert.equal(fetchCalls, 2, "Second lookup must NOT hit the internet again");
+
+  // 4. Disabled online research or offline failure degrades cleanly without throwing
+  const disabled = await researcher.researchAndRemember({
+    query: "obscure xyzzy quantum widget 99",
+    allowWeb: false,
+  });
+  assert.equal(disabled.ok, false);
+
+  const offlineResearcher = createResearcher({
+    memory,
+    request: async () => {
+      throw Error("ENOTFOUND");
+    },
+  });
+  const offline = await offlineResearcher.researchAndRemember({ query: "obscure offline widget 42" });
+  assert.equal(offline.ok, false);
+  assert.match(offline.error, /offline|no online/i);
+  db.close();
+});

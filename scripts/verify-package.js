@@ -62,6 +62,8 @@ function verifyResources(root, electronPlatformName, cpu, projectDir) {
     "/src/omnitask/motor/live-screen.js",
     "/src/omnitask/motor/llm/live-stream.js",
     "/src/omnitask/brain/db.js",
+    "/src/omnitask/brain/knowledge.js",
+    "/src/omnitask/brain/researcher.js",
     "/src/omnitask/scheduler/scheduler.js",
     "/src/omnitask/runtime/loop.js",
     "/src/omnitask/runtime/stage-tracker.js",

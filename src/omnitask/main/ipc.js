@@ -7,6 +7,7 @@ function registerIpcHandlers({
   app,
   motor,
   memory,
+  researcher,
   compiler,
   coaching,
   scheduler,
@@ -59,6 +60,8 @@ function registerIpcHandlers({
         defaultAutonomyMode: memory.getSetting("defaultAutonomyMode", "supervised"),
         hasCompletedOnboarding: memory.getSetting("hasCompletedOnboarding", false),
         hideWindowDuringRuns: memory.getSetting("hideWindowDuringRuns", false),
+        allowWebResearch: memory.getSetting("allowWebResearch", true),
+        enableFastPath: memory.getSetting("enableFastPath", true),
         interactionPrefs: normalizeInteractionPrefs(
           memory.getSetting("interactionPrefs", DEFAULT_INTERACTION_PREFS),
         ),
@@ -158,24 +161,10 @@ function registerIpcHandlers({
     const job = memory.getJob(jobId);
     if (!job) throw Error("Job not found.");
     const mode = autonomyModeOverride || job.autonomyMode;
-    if (mode === "dry_run") {
-      // Allow immediate dry-run feedback cleanly via arbiter queue.
-      const queued = scheduler.enqueueManualJob(jobId, {
-        priority: "critical",
-        triggerReason: "manual:dry_run",
-      });
-      // Override mode temporarily for this invocation.
-      const prev = job.autonomyMode;
-      if (prev !== "dry_run") memory.updateJob(jobId, { autonomyMode: "dry_run" });
-      try {
-        return await queued.promise;
-      } finally {
-        if (prev !== "dry_run") memory.updateJob(jobId, { autonomyMode: prev });
-      }
-    }
     const queued = scheduler.enqueueManualJob(jobId, {
       priority: "critical",
-      triggerReason: "manual",
+      triggerReason: mode === "dry_run" ? "manual:dry_run" : "manual",
+      autonomyModeOverride: autonomyModeOverride || undefined,
     });
     return queued.promise;
   });
@@ -261,6 +250,30 @@ function registerIpcHandlers({
   handle("omnitask:audio:dictate-stop", () => {
     return { stopped: motor.audio.stopDictation() };
   });
+
+  // Knowledge base & cache-first online research
+  handle("omnitask:knowledge:list", ({ category, search } = {}) =>
+    memory.listKnowledge({ category, search }),
+  );
+  handle("omnitask:knowledge:add", ({ topic, category, keywords, content }) =>
+    memory.upsertKnowledge({ topic, category: category || "user", keywords, content, source: "user" }),
+  );
+  handle("omnitask:knowledge:delete", ({ id }) => memory.deleteKnowledge(id));
+  handle("omnitask:knowledge:research", async ({ query, forceRefresh }) => {
+    if (!researcher?.researchAndRemember) {
+      throw Error("Online research is not available.");
+    }
+    return researcher.researchAndRemember({
+      query,
+      llmConfig: getLlmConfig(),
+      allowWeb: true,
+      forceRefresh: !!forceRefresh,
+    });
+  });
+
+  // Verified fast-path procedure cache
+  handle("omnitask:procedures:list", ({ jobId }) => memory.listProcedures(jobId));
+  handle("omnitask:procedures:clear", ({ jobId }) => memory.clearProcedures(jobId));
 }
 
 module.exports = { registerIpcHandlers };
