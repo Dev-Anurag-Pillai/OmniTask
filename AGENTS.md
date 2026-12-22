@@ -4,11 +4,11 @@ OmniTask is an autonomous, trainable, Windows-first desktop AI workforce platfor
 
 ## Current Verified Baseline
 - **Branch / Latest Code Commit:** `main` (no remotes), see `git log -n 12 --oneline` for full milestone history.
-- **Tests:** `36/36` passing (`npm test`).
+- **Tests:** `37/37` passing (`npm test`).
 - **UI Build:** `npm run typecheck:ui && npm run build:ui` (0 errors, 0 warnings).
 - **Brand Hygiene:** `npm run check:brand` passing across `113` files (0 violations).
-- **Latest Windows Installer:** `release/OmniTask-Setup-1.0.0.exe` (`126,747,849` bytes / `120.88 MB`, unsigned local build).
-- **Checksum File:** `release/SHA256SUMS.txt` (`fbdb0d628b2dbad9c74ddac6f743b49fd8dae26fb20c2f992a3f112846a3c271`).
+- **Latest Windows Installer:** `release/OmniTask-Setup-1.0.0.exe` (`126,750,374` bytes / `120.88 MB`, unsigned local build).
+- **Checksum File:** `release/SHA256SUMS.txt` (`ca981a293492ceef5174a88aeb2552468aef6b6d637f6c9ddad73161208bc860`).
 - **Packaged Smoke Check:** `node scripts/smoke-omnitask.js` passing (`ok: true`, `title: "OmniTask"`, `dom.ready: true`, `ipcCheck: { ok: true, crudVerified: true }`, `consoleErrors: []`, `sqliteEngine: "node:sqlite"`, `nodeVersion: "v24.23.0"`, `isPackaged: true`).
 
 ## Architecture & Key Modules
@@ -29,7 +29,7 @@ OmniTask is an autonomous, trainable, Windows-first desktop AI workforce platfor
   - `db.js` — Uses Electron 45's built-in `node:sqlite` (`DatabaseSync`) with `PRAGMA busy_timeout = 5000;`. Includes `knowledge_entries` and `learned_procedures` tables alongside Jobs, Runs, Incidents, Rules, and Schedules. Live user DB is `%APPDATA%\OmniTask\omnitask.db`.
   - `memory.js` — CRUD for Jobs, Messages, Working Memory (`memorySet`/`Get`/`Append`/`Delete`/`Snapshot`), Learned Rules (auto-strips redundant leading `WHEN`/`DO` or embedded `-> DO`, deduplicates identical active rules case-insensitively), Runs, Run Steps, Incidents, Schedules, Recordings, Knowledge Entries, Learned Procedures, and Settings.
   - `knowledge.js` — 8 concise general computer-literacy built-in packs (`BUILTIN_KNOWLEDGE`: Windows OS, File Explorer/Files, Web Browsers, Excel/Spreadsheets, Word Processors, PowerPoint/Presentations, Email/Webmail, Editors/Terminal), idempotent `seedBuiltinKnowledge(memory)` preserving `source: "user"` edits, and token-coverage-aware `searchKnowledge()` / `formatKnowledgeForPrompt()`.
-  - `researcher.js` — Cache-first online research (`createResearcher`). Checks local SQLite `knowledge_entries` first (requiring high token coverage so broad built-in packs never mask specific lookups); queries keyless HTTPS endpoints (`api.duckduckgo.com` JSON, `lite.duckduckgo.com` text-only HTML fallback, `8s` timeout, secret-pattern stripping, zero script execution); optionally distills via LLM; caches permanently in SQLite (`source: "web"`) so repeated tasks skip network calls.
+  - `researcher.js` — Cache-first online research (`createResearcher`). Checks local SQLite `knowledge_entries` first (requiring high token coverage so broad built-in packs never mask specific lookups); queries keyless HTTPS JSON APIs (`api.duckduckgo.com`, official Wikipedia MediaWiki JSON API `en.wikipedia.org/w/api.php`, and skips HTTP 202/challenge HTML responses cleanly; `8s` timeout, secret-pattern stripping, zero script execution); optionally distills via LLM; caches permanently in SQLite (`source: "web"`) so repeated tasks skip network calls.
   - `skill-compiler.js` — Domain-agnostic conversational Skill Compiler injecting matching `knowledge.js` context (`mergePlaybooks` preserves broader end-to-end `playbook.goal`; surfaces LLM failures visibly; supports casual everyday teaching into semantic stages).
   - `coaching.js` — Live-interrupt and post-run incident coaching into permanent `WHEN -> DO` rules.
   - `portability.js` — `.omnitask.json` (`omnitask.job.v1`) and Markdown export/import (`allowOsUtilities` always resets to `false` on import).
@@ -42,10 +42,11 @@ OmniTask is an autonomous, trainable, Windows-first desktop AI workforce platfor
 - `src/omnitask/runtime/` — Self-healing autonomous execution loop:
   - `stage-tracker.js` — Domain-agnostic stage progress checklist (`[x]`, `[->]`, `[ ]`), `_stage_progress` working memory snapshot, and completion gate preventing premature `done`/`finish_job` when multi-stage playbooks have pending stages.
   - `loop.js` — Compact AI-first `Observe -> Think -> Act -> Verify` loop across all 4 autonomy levels (`guide`, `dry_run`, `supervised`, `autonomous`) plus `live_websocket` (`runLiveStreamJob`). Features:
-    - Multi-action batching (`actions: [...]`, up to 6 deterministic steps per turn) with intra-batch settle pauses (`350 ms` after `meta`, `140 ms` before `type`, `80 ms` otherwise) and early exit on `launch_app`, `focus_window`, or unexpected window switch.
+    - Multi-action batching (`actions: [...]`, up to 6 deterministic steps per turn) with intra-batch settle pauses (`350 ms` after `meta`, `140 ms` before `type`, `80 ms` otherwise), early exit on `launch_app`, `focus_window`, post-URL `press enter`, or unexpected window switch, and honest executed-only `run_steps` logging disclosing skipped tail actions.
+    - Anti-duplicate `launch_app` guard (`findMatchingOpenWindow` focuses already-open matching windows instead of spawning duplicate browser/editor windows) and consecutive repeat `LOOP ALERT` guard (exempting up to 4 consecutive `scroll`/`wait` steps while browsing).
     - Event-driven `waitForFrameChange()` replacing blind long sleeps (only invoked when `liveScreen` captured `beforeFrame` or is active, preserving compatibility with mocked `captureScreen` tests).
-    - Local endpoints receive `960x540` (`quality: 0.65`) annotated frames + `maxTokens: 384`; cloud endpoints receive `1280x720` (`quality: 0.72`).
-    - `normalizeAction()` / `normalizeDecisionActions()` map common field aliases (`chord`/`key`/`keys`/`hotkey`/`shortcut`/`url`/`value`/`content`/`app`/`target`/`window`/`title`/`coords`/`point`/`thought`/`doneStages`/`mem`) plus 1-shot JSON repair retry before logging an invalid-payload incident.
+    - Sharp `1280x720` annotated frames (`quality: 0.72` local / `0.74` cloud) + `maxTokens: 768` (`384` repair) to keep webpage text readable and prevent JSON truncation.
+    - Strict `KNOWN_ACTIONS` validation in `normalizeAction()` / `normalizeDecisionActions()` mapping common field aliases (`chord`/`key`/`keys`/`hotkey`/`shortcut`/`url`/`value`/`content`/`app`/`target`/`window`/`title`/`coords`/`point`/`thought`/`doneStages`/`mem`) plus `summarizeAction()` for clear `RECENT` history and 1-shot JSON repair retry before logging an invalid-payload incident.
     - Interactive multi-stage **Guide** mode: clears previous highlight, centers box around `(x, y)` clamped inside `[0..1000]` labeled `Stage X/N`, waits for real human click/keystroke/window switch (`250 ms` initial grace window so clicking **Run** doesn't trigger Step 1), and advances through all stages until done or `Esc`.
     - **Dry-Run** simulates all stages cleanly without OS input.
     - **Supervised** pauses for explicit human confirmation on high-risk actions (`delete`/`send`/`pay`/`utility_exec`/`fs_move`/`fs_write_text`/`fs_append_text`).

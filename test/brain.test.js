@@ -205,14 +205,15 @@ test("Cache-first researcher serves local memory with 0 fetches, strips HTML/sec
   assert.equal(learned.source, "web");
   assert.equal(learned.summary.includes("<script>"), false);
   assert.match(learned.summary, /Alt\+W\+F\+F/);
-  assert.equal(fetchCalls, 2); // JSON returned empty -> HTML lite fallback
+  const callsAfterLearn = fetchCalls;
+  assert.ok(callsAfterLearn >= 2);
 
   // 3. Repeated query for the exact same task serves straight from memory with 0 extra network calls
   const repeat = await researcher.researchAndRemember({ query: "freeze panes calc header row" });
   assert.equal(repeat.ok, true);
   assert.equal(repeat.cached, true);
   assert.equal(repeat.source, "memory");
-  assert.equal(fetchCalls, 2, "Second lookup must NOT hit the internet again");
+  assert.equal(fetchCalls, callsAfterLearn, "Second lookup must NOT hit the internet again");
 
   // 4. Disabled online research or offline failure degrades cleanly without throwing
   const disabled = await researcher.researchAndRemember({
@@ -230,5 +231,36 @@ test("Cache-first researcher serves local memory with 0 fetches, strips HTML/sec
   const offline = await offlineResearcher.researchAndRemember({ query: "obscure offline widget 42" });
   assert.equal(offline.ok, false);
   assert.match(offline.error, /offline|no online/i);
+
+  // 5. Wikipedia JSON API fallback works when DDG JSON is empty, and HTTP 202 challenge responses are skipped
+  const wikiResearcher = createResearcher({
+    memory,
+    request: async (url) => {
+      if (url.includes("api.duckduckgo.com")) {
+        return new Response(JSON.stringify({ AbstractText: "", RelatedTopics: [] }), { status: 200 });
+      }
+      if (url.includes("list=search")) {
+        return new Response(
+          JSON.stringify({
+            query: { search: [{ title: "Test Article", snippet: "<b>Hello</b> world" }] },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("prop=extracts")) {
+        return new Response(
+          JSON.stringify({
+            query: { pages: { "1": { title: "Test Article", extract: "Official API extract text." } } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("captcha challenge", { status: 202 });
+    },
+  });
+  const wikiSnips = await wikiResearcher.fetchWebSnippets("test wikipedia query");
+  assert.equal(wikiSnips.length, 1);
+  assert.equal(wikiSnips[0].title, "Test Article");
+  assert.equal(wikiSnips[0].snippet, "Official API extract text.");
   db.close();
 });

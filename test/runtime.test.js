@@ -995,4 +995,86 @@ test("normalizeDecisionActions normalizes press/type/app/coords aliases and comp
 
   const fromEmptyFocus = normalizeAction({ type: "focus_window", text: "", window: "Ulaa" });
   assert.equal(fromEmptyFocus.text, "Ulaa");
+
+  // Regression: malformed garbage types inside actions[] must be rejected cleanly.
+  assert.equal(normalizeAction({ type: "Ulaa" }), null);
+  assert.equal(normalizeAction({ type: "type press" }), null);
+  assert.equal(normalizeAction({ type: "check_memory" }), null);
+  assert.equal(normalizeAction("focus_window"), null);
+});
+
+test("Runtime redirects duplicate launch_app to focusWindow, logs only executed batch actions, and triggers loop guard on repeats", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({ name: "Anti-Duplicate Check", autonomyMode: "autonomous", maxSteps: 6 });
+
+  let launchCalls = 0;
+  let focusCalls = 0;
+  let tick = 0;
+  const motor = createOmniMotor({
+    driver: { move: async () => {}, click: async () => {}, press: async () => {}, scroll: async () => {}, cursorPixels: () => ({ x: 0, y: 0 }) },
+    wait: async () => {},
+  });
+  motor.apps.launchApp = async (name) => {
+    launchCalls++;
+    return { launched: true, name };
+  };
+  motor.apps.focusWindow = async () => {
+    focusCalls++;
+    return true;
+  };
+  motor.apps.listWindows = async () => [{ id: "1", handle: "100", title: "New Tab - Ulaa", processName: "ulaa.exe" }];
+  motor.captureScreen = async () => ({
+    image: `data:image/jpeg;base64,FRAME_${++tick}`,
+    activeWindow: { title: `Win ${tick}` },
+    openWindows: [{ id: "1", handle: "100", title: "New Tab - Ulaa", processName: "ulaa.exe" }],
+    controls: [],
+  });
+  motor.diffFrames = (a, b) => a === b;
+
+  const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
+  const hintsSeen = [];
+  const res = await runtime.runJob({
+    jobId: job.id,
+    llmConfig: {
+      protocol: "ollama",
+      model: "mock",
+      overrideComplete: async ({ stepIndex, recoveryHint }) => {
+        if (recoveryHint) hintsSeen.push(recoveryHint);
+        if (stepIndex === 0) {
+          return {
+            thought: "Open Ulaa and type",
+            actions: [
+              { type: "launch_app", text: "ulaa" },
+              { type: "wait", ms: 500 },
+              { type: "type", text: "should not run yet" },
+            ],
+          };
+        }
+        if (stepIndex === 1) {
+          return {
+            thought: "Accidentally repeat launch_app ulaa",
+            actions: [{ type: "launch_app", text: "ulaa" }],
+          };
+        }
+        return {
+          thought: "Caught loop warning, finish",
+          actions: [{ type: "done", summary: "Finished cleanly without duplicates." }],
+        };
+      },
+    },
+  });
+
+  assert.equal(res.run.status, "completed");
+  assert.equal(launchCalls, 0, "Already-open Ulaa window must be focused instead of launched again");
+  assert.equal(focusCalls, 2);
+  // Step 0 paused after launch_app -> MUST store only the 1 executed action and disclose skipped tail.
+  assert.equal(res.steps[0].action.type, "launch_app");
+  assert.match(res.steps[0].verifyDetail, /ran 1\/3; skipped rest/);
+  assert.match(res.steps[0].verifyDetail, /Focused already-open window/);
+  // Step 1 repeated the exact same action -> LOOP ALERT must fire in recoveryHint on Step 2.
+  assert.ok(hintsSeen.some((h) => /LOOP ALERT/i.test(h)), "Expected LOOP ALERT after repeating identical action");
+  const { summarizeAction } = require("../src/omnitask/runtime/loop");
+  assert.equal(summarizeAction({ type: "launch_app", text: "ulaa" }), 'launch_app("ulaa")');
+  db.close();
 });

@@ -21,18 +21,45 @@ const UTILITY_TYPES = new Set([
 
 const NON_CACHEABLE_ACTIONS = new Set(["done", "incident", "wait", "web_search", "utility_exec"]);
 
+const KNOWN_ACTIONS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "drag",
+  "scroll",
+  "type",
+  "press",
+  "launch_app",
+  "focus_window",
+  "web_search",
+  "wait",
+  "clipboard_read",
+  "clipboard_write",
+  "fs_list",
+  "fs_read_text",
+  "fs_mkdir",
+  "fs_write_text",
+  "fs_append_text",
+  "fs_move",
+  "utility_exec",
+  "done",
+  "incident",
+]);
+
 const MAX_BATCH_ACTIONS = 6;
 
-const RUNTIME_SYSTEM_PROMPT = `You are OmniTask, a fast, smart autonomous desktop AI employee.
-Work like a skilled human sitting at this PC: understand the goal, look at the live screen and open windows, adapt freely to what is already open, and NEVER act like a brittle script.
+const RUNTIME_SYSTEM_PROMPT = `You are OmniTask, a thoughtful, reliable autonomous desktop AI employee.
+Work like a careful human sitting at this PC: understand the goal, look closely at the live screen, OPEN WINDOWS, and RECENT actions, adapt intelligently, and verify real facts before writing output.
 
-SPEED & PRECISION:
-- launch_app opens aliases (word, excel, powerpoint, files, browser, chrome, edge, brave, firefox, ulaa, notepad, settings, terminal), installed apps, ms-settings:, or https:// URLs directly. Do NOT waste turns clicking Start.
-- If an app is already in OPEN WINDOWS, use focus_window instead of launching it again.
-- Prefer keyboard shortcuts and multi-action batches ("actions": up to 6 deterministic steps per turn, e.g. ["press ctrl+l","type https://...","press enter"] or ["click field","type value","press enter"]).
-- Need an unfamiliar app shortcut or how-to? Use web_search (checks local memory first and permanently caches online answers so future runs skip search).
-- Frame has faint 0-1000 x/y ruler lines and edge badges (100..900). Read exact coordinates from those lines or UI CONTROLS.
-- Complete ALL stages in order; if a stage is already visibly done or completed in your batch, include its ID in "doneStages" (never redo it). Do NOT return "done" while stages remain.
+RELIABILITY & HUMAN EFFORT:
+- NEVER hallucinate or invent facts from memory when asked to look up, search, read, or extract info from the screen/web/files. Read only what is actually visible or returned by tools. NEVER type placeholders like "Paste content here" or narration into apps.
+- On webpages or long documents, act like a real human: scroll down (scroll dy=500), click "Show more" / "Read more" / "Expand" / pagination, open promising articles/links to read full details, store verified facts incrementally in "mem" (op:"append"), and only write the final output once your gathered facts are genuinely complete.
+- Check OPEN WINDOWS and RECENT before acting. NEVER re-launch an app that is already open (use focus_window), and NEVER repeat a step that already succeeded.
+- Batch only actions inside the SAME focused window (e.g. ["press ctrl+l","type https://...","press enter"]). Do NOT mix launch_app/focus_window with blind typing in one batch — switch first, observe, then act.
+- Use "press" for shortcuts (ctrl+l, ctrl+a, ctrl+c, ctrl+v, enter, esc), NEVER "type".
+- launch_app opens aliases (word, excel, powerpoint, files, browser, chrome, edge, brave, firefox, ulaa, notepad, settings, terminal), installed apps, ms-settings:, or https:// URLs directly.
+- Need unfamiliar facts or app shortcuts? Use web_search (checks local memory first, caches online answers permanently).
+- Frame has faint 0-1000 x/y ruler lines (100..900). Complete ALL stages in order; mark finished IDs in "doneStages". Do NOT return "done" while stages remain.
 - Never click/type inside OmniTask's own window unless the goal is about OmniTask. Never write memory keys starting with "_".
 
 Return ONLY compact JSON (omit unused keys):
@@ -40,8 +67,8 @@ Return ONLY compact JSON (omit unused keys):
 Action formats (put app/window/key/typed text in "text"):
 - {"type":"launch_app","text":"ulaa"}  (app name, alias, ms-settings:, or https:// URL)
 - {"type":"focus_window","text":"Chrome"}
-- {"type":"click|double_click|right_click","x":500,"y":300,"targetLabel":"Save"}
-- {"type":"drag","x":100,"y":200,"toX":500,"toY":200} | {"type":"scroll","dy":300}
+- {"type":"click|double_click|right_click","x":500,"y":300,"targetLabel":"Show more"}
+- {"type":"drag","x":100,"y":200,"toX":500,"toY":200} | {"type":"scroll","dy":500}
 - {"type":"type","text":"hello"} | {"type":"press","text":"ctrl+l"}
 - {"type":"web_search","query":"shortcut for ..."} | {"type":"wait","ms":500}
 - {"type":"clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec",...}
@@ -78,10 +105,10 @@ function extractAppTargetFromSummary(summary) {
 
 function normalizeAction(raw) {
   if (!raw) return null;
-  if (typeof raw === "string" && raw.trim()) return { type: raw.trim() };
+  if (typeof raw === "string" && raw.trim()) return null;
   if (typeof raw !== "object") return null;
   const type = String(raw.type || raw.action || "").trim().toLowerCase();
-  if (!type) return null;
+  if (!type || !KNOWN_ACTIONS.has(type)) return null;
   const out = { ...raw, type };
   // Pick the first NON-EMPTY string (not ??) so echoed empty keys like text:"" never mask aliases or summary.
   if (type === "press") {
@@ -402,6 +429,59 @@ function resolveProcedureActions(proc, frame) {
   return resolved;
 }
 
+function summarizeAction(action) {
+  if (!action || typeof action !== "object") return "unknown";
+  if (action.type === "batch" && Array.isArray(action.actions)) {
+    return `batch[${action.actions.map(summarizeAction).join(" → ")}]`;
+  }
+  const t = String(action.type || "unknown");
+  if (t === "launch_app" || t === "focus_window" || t === "press") {
+    return `${t}("${String(action.text || "").slice(0, 32)}")`;
+  }
+  if (t === "type") {
+    const txt = String(action.text || "").replace(/\s+/g, " ");
+    return `type("${txt.slice(0, 36)}${txt.length > 36 ? "…" : ""}")`;
+  }
+  if (t === "click" || t === "double_click" || t === "right_click") {
+    const lbl = action.targetLabel ? `"${String(action.targetLabel).slice(0, 24)}" ` : "";
+    return `${t}(${lbl}@${clampGrid(action.x)},${clampGrid(action.y)})`;
+  }
+  if (t === "scroll") return `scroll(dy=${Number(action.dy) || 240})`;
+  if (t === "web_search") return `web_search("${String(action.query || "").slice(0, 36)}")`;
+  if (t === "wait") return `wait(${Number(action.ms) || 500}ms)`;
+  return t;
+}
+
+function actionSignature(actions) {
+  if (!Array.isArray(actions) || !actions.length) return "";
+  return actions
+    .map((a) => `${a.type}|${String(a.text || a.query || "").trim().toLowerCase().slice(0, 60)}|${a.x ?? ""}|${a.y ?? ""}|${a.dy ?? ""}`)
+    .join(";");
+}
+
+function findMatchingOpenWindow(target, openWindows) {
+  const q = String(target || "").trim().toLowerCase();
+  if (!q || !Array.isArray(openWindows) || !openWindows.length) return null;
+  if (/^https?:\/\//i.test(q) || /^ms-settings:/i.test(q) || /^mailto:/i.test(q)) return null;
+  // Ignore generic alias "browser" when multiple browsers might exist, unless matching specific app.
+  if (q === "browser") return null;
+  const cleaned = q
+    .replace(/^(?:launch|open|start|run)\s+/i, "")
+    .replace(/\b(?:app|application|browser|window|the)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const needle = cleaned.length >= 3 ? cleaned : q;
+  if (needle.length < 3) return null;
+  return (
+    openWindows.find((w) => {
+      const title = String(w?.title || "").trim();
+      if (!title || /^omnitask\b/i.test(title)) return false;
+      const proc = String(w?.processName || "").replace(/\.exe$/i, "").toLowerCase();
+      return title.toLowerCase().includes(needle) || (proc && proc.includes(needle));
+    }) || null
+  );
+}
+
 function buildStepPrompt({
   job,
   rules,
@@ -457,7 +537,7 @@ function buildStepPrompt({
     Object.keys(userMem).length ? `MEMORY: ${JSON.stringify(userMem)}` : "",
     rules.length ? `RULES:\n${formatRulesBlock(rules)}` : "",
     history.length
-      ? `RECENT:\n${history.slice(-6).map((h) => `#${h.stepIndex + 1}[${h.verifyStatus}] ${h.action?.type}: ${String(h.verifyDetail || "").slice(0, 90)}`).join("\n")}`
+      ? `RECENT (what ACTUALLY ran):\n${history.slice(-8).map((h) => `#${h.stepIndex + 1}[${h.verifyStatus}] ${summarizeAction(h.action)} -> ${String(h.verifyDetail || "").slice(0, 90)}`).join("\n")}`
       : "",
     recoveryHint ? `FIX: ${recoveryHint}` : "",
   ]
@@ -573,6 +653,20 @@ function createAutonomousRuntime({
             ok: false,
             detail: 'launch_app requires a non-empty app name or URL in "text", e.g. {"type":"launch_app","text":"notepad"}.',
           };
+        }
+        // Prevent duplicate browser/editor windows: focus an already-open matching window instead.
+        if (!action.allowNewWindow && motor?.apps?.focusWindow) {
+          const existing = findMatchingOpenWindow(target, frame?.openWindows);
+          if (existing) {
+            const focused = await motor.apps.focusWindow(existing.handle || existing.title);
+            if (focused) {
+              return {
+                ok: true,
+                detail: `Focused already-open window "${existing.title}" instead of opening a duplicate.`,
+                redirectedToFocus: true,
+              };
+            }
+          }
         }
         const launched = await motor.apps.launchApp(target, action.args);
         return { ok: launched.launched, detail: `Launched ${launched.name}.` };
@@ -1165,6 +1259,8 @@ function createAutonomousRuntime({
     let failedAttempts = 0;
     let prematureDoneAttempts = 0;
     let lastPrematureStageId = null;
+    let lastExecutedSig = "";
+    let repeatSigCount = 0;
     const fastPathTriedStageIds = new Set();
     let trackedStageId = null;
     let trackedStageActions = [];
@@ -1241,8 +1337,8 @@ function createAutonomousRuntime({
           includeOpenWindows: true,
           includeBadges: autonomyMode === "guide",
           annotateGrid: true,
-          maxWidth: isLocalModel ? 960 : 1280,
-          quality: isLocalModel ? 0.65 : 0.72,
+          maxWidth: 1280,
+          quality: isLocalModel ? 0.72 : 0.74,
         });
         recordTrace(
           `Step ${stepIndex + 1} · Frame ${beforeFrame.captureMode || "live"} · ${beforeFrame.captureMs ?? 0}ms`,
@@ -1515,7 +1611,7 @@ function createAutonomousRuntime({
             : await motor.llm.complete({
                 ...llmConfig,
                 jsonMode: true,
-                maxTokens: 384,
+                maxTokens: 768,
                 signal: motor.safety.getSignal(),
                 onRetry: ({ attempt, maxRetries, status, waitMs, detail }) => {
                   recordTrace(
@@ -1540,7 +1636,7 @@ function createAutonomousRuntime({
             const repairRes = await motor.llm.complete({
               ...llmConfig,
               jsonMode: true,
-              maxTokens: 256,
+              maxTokens: 384,
               maxRetries: 0,
               signal: motor.safety.getSignal(),
               messages: [
@@ -1770,6 +1866,7 @@ function createAutonomousRuntime({
         let verifyStatus = "verified";
         let verifyDetail = "";
         let screenshotPath = null;
+        let recordedAction = plannedActions.length > 1 ? { type: "batch", actions: plannedActions } : action;
 
         if (autonomyMode === "guide") {
           const activeStage = curStage;
@@ -1995,6 +2092,17 @@ function createAutonomousRuntime({
                 recordTrace(`Batch paused after ${batchAct.type}`, "Re-observing newly focused window");
                 break;
               }
+              // Pause after pressing Enter following a typed URL so the page loads before the next action.
+              const prevAct = bi > 0 ? nonTerminalActions[bi - 1] : null;
+              if (
+                batchAct.type === "press" &&
+                /^enter$/i.test(String(batchAct.text || "").trim()) &&
+                prevAct?.type === "type" &&
+                /^https?:\/\//i.test(String(prevAct.text || "").trim())
+              ) {
+                recordTrace("Batch paused after navigation", "Waiting to observe loaded page");
+                break;
+              }
               const nextAct = nonTerminalActions[bi + 1];
               // Give Start Menu / address bar / clicked inputs just enough time to accept keystrokes.
               const chord = String(batchAct.text || "").toLowerCase();
@@ -2024,6 +2132,12 @@ function createAutonomousRuntime({
 
           const guiActions = executedActions.filter((a) => !UTILITY_TYPES.has(a.type) && a.type !== "web_search");
           const allUtilities = executedActions.length > 0 && guiActions.length === 0;
+          // Store ONLY actions that actually executed so RECENT history never misleads the model.
+          recordedAction =
+            executedActions.length > 1
+              ? { type: "batch", actions: executedActions }
+              : executedActions[0] || action;
+          const skippedCount = Math.max(0, nonTerminalActions.length - executedActions.length);
           let afterFrame = beforeFrame;
           let waitedMs = 0;
 
@@ -2058,11 +2172,31 @@ function createAutonomousRuntime({
                 : waitedMs
                   ? ` [${waitedMs}ms]`
                   : "";
-            verifyDetail = `${check.detail}${batchNote}`;
+            const skippedNote =
+              skippedCount > 0
+                ? ` (ran ${executedActions.length}/${nonTerminalActions.length}; skipped rest to re-observe screen)`
+                : "";
+            const redirectNote = lastExecRes.redirectedToFocus ? ` ${lastExecRes.detail}` : "";
+            verifyDetail = `${check.detail}${redirectNote}${skippedNote}${batchNote}`;
             failedAttempts = 0;
             prematureDoneAttempts = 0;
             lastPrematureStageId = null;
             recoveryHint = "";
+
+            // Anti-loop guard: alert the model when it repeats the exact same step back-to-back.
+            const sig = actionSignature(executedActions);
+            if (sig && sig === lastExecutedSig) repeatSigCount++;
+            else {
+              lastExecutedSig = sig;
+              repeatSigCount = 0;
+            }
+            const isBrowsingScroll = executedActions.every((a) => a.type === "scroll" || a.type === "wait");
+            if (repeatSigCount >= (isBrowsingScroll ? 4 : 1)) {
+              recoveryHint =
+                `LOOP ALERT: You just ran ${summarizeAction(recordedAction)} ${repeatSigCount + 1}x in a row. ` +
+                `Do NOT repeat it again — observe the current screen carefully and take a DIFFERENT human step (scroll to read more, click a link/Show more button, switch window, save facts to mem, or report incident if blocked).`;
+              recordTrace("Loop guard triggered", summarizeAction(recordedAction));
+            }
 
             const boundActions = bindSemanticActions(executedActions, beforeFrame);
             if (curStage && boundActions.length > 0) {
@@ -2193,7 +2327,7 @@ function createAutonomousRuntime({
           stepIndex,
           observeSummary: decision.observation || "",
           thinkReason: decisionReason || "",
-          action: plannedActions.length > 1 ? { type: "batch", actions: plannedActions } : action,
+          action: recordedAction,
           expectedPostcondition: decision.expectedPostcondition || "",
           verifyStatus,
           verifyDetail,
@@ -2272,4 +2406,6 @@ module.exports = {
   normalizeDecisionActions,
   bindSemanticActions,
   resolveProcedureActions,
+  summarizeAction,
+  findMatchingOpenWindow,
 };

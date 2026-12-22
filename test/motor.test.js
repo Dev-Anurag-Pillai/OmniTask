@@ -300,6 +300,8 @@ test("OmniMotor Win32 apps.listWindows enumerates live windows and focusWindow h
   assert.equal(typeof focused, "boolean");
   const badHandle = await motor.apps.focusWindow("not_a_handle_xyz");
   assert.equal(badHandle, false);
+  const emptyFocus = await motor.apps.focusWindow("   ");
+  assert.equal(emptyFocus, false, "Empty focusWindow query must never match an arbitrary window");
   motor.dispose();
 });
 

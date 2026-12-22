@@ -314,10 +314,12 @@ function createAppsAdapter({
     let match = null;
 
     if (typeof target === "string") {
+      const q = target.trim().toLowerCase();
+      if (!q) return false;
       match =
         windows.find((w) => w.id === target || w.handle === target) ||
-        windows.find((w) => w.title.toLowerCase().includes(target.toLowerCase())) ||
-        windows.find((w) => (w.processName || "").toLowerCase().includes(target.toLowerCase()));
+        windows.find((w) => w.title.toLowerCase().includes(q)) ||
+        windows.find((w) => (w.processName || "").toLowerCase().includes(q));
     } else if (target && typeof target === "object") {
       if (target.handle) {
         match = windows.find((w) => w.handle === String(target.handle));

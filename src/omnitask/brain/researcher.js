@@ -97,6 +97,23 @@ function parseLiteHtml(html) {
   return snippets;
 }
 
+function parseWikipediaResults(searchData, summaryMap = {}) {
+  const results = Array.isArray(searchData?.query?.search) ? searchData.query.search : [];
+  const snippets = [];
+  for (const item of results.slice(0, 4)) {
+    const title = String(item?.title || "").trim();
+    if (!title) continue;
+    const rawSnippet = summaryMap[title] || stripHtml(item?.snippet || "");
+    if (!rawSnippet) continue;
+    snippets.push({
+      title,
+      snippet: String(rawSnippet).slice(0, 420),
+      url: `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`,
+    });
+  }
+  return snippets;
+}
+
 function createResearcher({ memory, llm, request = fetch } = {}) {
   async function fetchWebSnippets(query, signal) {
     const combined = signal
@@ -106,26 +123,58 @@ function createResearcher({ memory, llm, request = fetch } = {}) {
     const headers = { "User-Agent": "OmniTask/1.0 (+desktop-assistant)" };
     let snippets = [];
 
-    // 1. Keyless HTTPS instant-answer JSON endpoint.
+    // 1. Keyless HTTPS instant-answer JSON API.
     try {
       const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
       const res = await request(url, { method: "GET", headers, signal: combined });
-      if (res.ok) {
+      if (res.ok && res.status === 200) {
         const data = await res.json();
         snippets = parseInstantAnswer(data);
       }
     } catch {
-      // Fall through to HTML lite fallback.
+      // Fall through to Wikipedia JSON API.
     }
 
-    // 2. Fallback to lightweight HTTPS HTML results (text-only extraction, zero script execution).
+    // 2. Official public Wikipedia MediaWiki JSON API (keyless, structured, zero HTML scraping).
+    if (snippets.length === 0) {
+      try {
+        const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&format=json&utf8=1&srsearch=${encodeURIComponent(query)}`;
+        const res = await request(searchUrl, { method: "GET", headers, signal: combined });
+        if (res.ok && res.status === 200) {
+          const data = await res.json();
+          const titles = (data?.query?.search || []).slice(0, 2).map((x) => x.title).filter(Boolean);
+          const summaryMap = {};
+          if (titles.length) {
+            try {
+              const exUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exsentences=4&format=json&titles=${encodeURIComponent(titles.join("|"))}`;
+              const exRes = await request(exUrl, { method: "GET", headers, signal: combined });
+              if (exRes.ok && exRes.status === 200) {
+                const exData = await exRes.json();
+                for (const page of Object.values(exData?.query?.pages || {})) {
+                  if (page?.title && page?.extract) summaryMap[page.title] = page.extract;
+                }
+              }
+            } catch {
+              // Keep search snippets cleanly.
+            }
+          }
+          snippets = parseWikipediaResults(data, summaryMap);
+        }
+      } catch {
+        // Offline or blocked.
+      }
+    }
+
+    // 3. Lightweight text-only HTTPS HTML fallback — immediately skips HTTP 202/challenge responses.
     if (snippets.length === 0) {
       try {
         const url = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
         const res = await request(url, { method: "GET", headers, signal: combined });
-        if (res.ok) {
+        if (res.ok && res.status === 200) {
           const html = await res.text();
-          snippets = parseLiteHtml(html);
+          if (!/captcha|anomaly|verify/i.test(html)) {
+            snippets = parseLiteHtml(html);
+          }
         }
       } catch {
         // Offline or blocked.
@@ -261,6 +310,7 @@ module.exports = {
   createResearcher,
   sanitizeQuery,
   parseInstantAnswer,
+  parseWikipediaResults,
   parseLiteHtml,
   stripHtml,
 };
