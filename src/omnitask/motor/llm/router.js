@@ -289,10 +289,17 @@ function toOllamaPayload(req) {
       },
     }));
   }
-  const options = {};
+  const options = {
+    // Cap default context to 8192 so large local vision models don't allocate
+    // 65k+ KV caches that exhaust RAM/VRAM on 16 GB machines.
+    num_ctx:
+      Number.isFinite(req.numCtx) && req.numCtx > 0
+        ? Math.round(req.numCtx)
+        : 8192,
+  };
   if (typeof req.temperature === "number") options.temperature = req.temperature;
   if (Number.isFinite(req.maxTokens) && req.maxTokens > 0) options.num_predict = Math.round(req.maxTokens);
-  if (Object.keys(options).length) payload.options = options;
+  payload.options = options;
   return payload;
 }
 

@@ -288,12 +288,18 @@ test("OmniMotor LLM retries transient HTTP 503 and surfaces sanitized error deta
   motor.dispose();
 });
 
-test("OmniMotor Win32 apps.listWindows enumerates live windows without Koffi errors", async () => {
+test("OmniMotor Win32 apps.listWindows enumerates live windows and focusWindow handles HWND safely without segfaulting", async () => {
   if (process.platform !== "win32") return;
   const motor = createOmniMotor();
   const wins = await motor.apps.listWindows();
   assert.ok(Array.isArray(wins));
   assert.ok(wins.length > 0, "Expected at least one visible titled window on Windows");
+  const active = wins.find((w) => w.isActive) || wins[0];
+  // Regression: Koffi 3.x must pass HWND as uintptr_t (never ffi.decode(BigInt(hwnd), "void *")).
+  const focused = await motor.apps.focusWindow(active.handle);
+  assert.equal(typeof focused, "boolean");
+  const badHandle = await motor.apps.focusWindow("not_a_handle_xyz");
+  assert.equal(badHandle, false);
   motor.dispose();
 });
 
@@ -551,6 +557,7 @@ test("Ollama router disables thinking by default, retries without think on HTTP 
   });
   assert.equal(payload.think, false);
   assert.equal(payload.keep_alive, "10m");
+  assert.equal(payload.options.num_ctx, 8192);
   assert.equal(payload.options.num_predict, 512);
   assert.equal(payload.options.temperature, 0.2);
 

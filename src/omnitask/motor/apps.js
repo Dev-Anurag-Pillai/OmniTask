@@ -167,8 +167,8 @@ function getWin32Bindings() {
   const GetWindowTextW = user32.func("int GetWindowTextW(void *hwnd, void *buf, int maxCount)");
   const GetWindowThreadProcessId = user32.func("uint32_t GetWindowThreadProcessId(void *hwnd, _Out_ uint32_t *pid)");
   const GetForegroundWindow = user32.func("void *GetForegroundWindow()");
-  const SetForegroundWindow = user32.func("bool SetForegroundWindow(void *hwnd)");
-  const ShowWindow = user32.func("bool ShowWindow(void *hwnd, int nCmdShow)");
+  const SetForegroundWindow = user32.func("bool SetForegroundWindow(uintptr_t hwnd)");
+  const ShowWindow = user32.func("bool ShowWindow(uintptr_t hwnd, int nCmdShow)");
   const GetWindowRect = user32.func("bool GetWindowRect(void *hwnd, void *rect)");
   const OpenProcess = kernel32.func("void *OpenProcess(uint32_t access, bool inherit, uint32_t pid)");
   const CloseHandle = kernel32.func("bool CloseHandle(void *handle)");
@@ -328,10 +328,11 @@ function createAppsAdapter({
         match = windows.find((w) => re.test(w.title) || re.test(w.processName || ""));
       }
     }
-    if (!match) return false;
-    const ptr = win32.ffi.decode(BigInt(match.handle), "void *");
-    if (match.isMinimized) win32.ShowWindow(ptr, 9 /* SW_RESTORE */);
-    return !!win32.SetForegroundWindow(ptr);
+    if (!match || !/^\d+$/.test(String(match.handle || ""))) return false;
+    // Pass raw HWND as uintptr_t — never call ffi.decode(BigInt(hwnd), "void *"), which dereferences the handle and segfaults (0xC0000005).
+    const hwndVal = BigInt(match.handle);
+    if (match.isMinimized) win32.ShowWindow(hwndVal, 9 /* SW_RESTORE */);
+    return !!win32.SetForegroundWindow(hwndVal);
   }
 
   async function launchUri(uri) {

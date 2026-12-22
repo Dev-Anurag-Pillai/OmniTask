@@ -141,7 +141,7 @@ function windows() {
   const metric = lib.func("int GetSystemMetrics(int)");
   const clip = lib.func("int ClipCursor(const void *)");
   const affinity = lib.func(
-    "int GetWindowDisplayAffinity(void *, _Out_ uint32_t *)",
+    "int GetWindowDisplayAffinity(uintptr_t, _Out_ uint32_t *)",
   );
   const device = lib.func(
     "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
@@ -232,9 +232,17 @@ function windows() {
     // Did Windows agree to leave this window out of pictures of the screen?
     leftOut(handle) {
       const value = [0];
-      return (
-        !!affinity(ffi.decode(handle, "void *"), value) && value[0] === 0x11
-      );
+      let hwndVal = 0n;
+      if (Buffer.isBuffer(handle)) {
+        hwndVal = handle.length >= 8 ? handle.readBigUInt64LE(0) : BigInt(handle.readUInt32LE(0));
+      } else if (typeof handle === "bigint" || typeof handle === "number") {
+        hwndVal = BigInt(handle);
+      } else if (/^\d+$/.test(String(handle || ""))) {
+        hwndVal = BigInt(String(handle));
+      } else {
+        return false;
+      }
+      return !!affinity(hwndVal, value) && value[0] === 0x11;
     },
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),
     waitForEnterRelease: (options) => waitForEnterRelease(held, options),

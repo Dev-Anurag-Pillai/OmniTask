@@ -346,6 +346,9 @@ function initApp() {
       writeLog("RENDER_GONE", `${name}: reason=${details?.reason} exitCode=${details?.exitCode}`);
     });
   };
+  app.on("child-process-gone", (_e, details) => {
+    writeLog("CHILD_GONE", `type=${details?.type} name=${details?.name || ""} reason=${details?.reason} exitCode=${details?.exitCode}`);
+  });
   attachCrashLog("overlay", overlayWin);
   attachCrashLog("omnibar", omniBarWin);
   attachCrashLog("studio", studioWin);
@@ -485,6 +488,7 @@ if (!gotLock) {
   app.on("second-instance", () => focusStudio());
   app.whenReady().then(initApp);
   app.on("before-quit", async () => {
+    writeLog("INFO", "OmniTask quitting cleanly.");
     quitting = true;
     await scheduler?.stop?.();
     motor?.dispose?.();
