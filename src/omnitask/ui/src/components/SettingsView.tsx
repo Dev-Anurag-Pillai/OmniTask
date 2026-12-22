@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BookOpen, Moon, PanelLeftOpen, Plus, Search, Sun, Trash2 } from "lucide-react";
 import type {
   AudioStatus,
+  ExecutionMode,
   InteractionPrefs,
   KnowledgeEntry,
   LLMConfigView,
@@ -55,6 +56,7 @@ interface SettingsViewProps {
   hideWindowDuringRuns: boolean;
   allowWebResearch: boolean;
   enableFastPath: boolean;
+  defaultExecutionMode: ExecutionMode;
   hotkey: string;
   interactionPrefs: InteractionPrefs;
   sidebarOpen: boolean;
@@ -76,6 +78,7 @@ export function SettingsView({
   hideWindowDuringRuns,
   allowWebResearch,
   enableFastPath,
+  defaultExecutionMode,
   hotkey,
   interactionPrefs,
   sidebarOpen,
@@ -320,6 +323,29 @@ export function SettingsView({
                 </div>
               </div>
             )}
+
+            <div className="row-between" style={{ paddingTop: 6 }}>
+              <div>
+                <div className="small" style={{ fontWeight: 600 }}>Default execution mode</div>
+                <div className="small dim">
+                  Standard uses turn-by-turn HTTP steps; Live Stream streams change-gated 1 FPS frames and optional voice coaching over WebSocket.
+                </div>
+              </div>
+              <div className="row">
+                <button
+                  className={`btn btn-sm ${defaultExecutionMode === "standard" ? "btn-primary" : ""}`}
+                  onClick={() => onSaveSetting("defaultExecutionMode", "standard")}
+                >
+                  Standard
+                </button>
+                <button
+                  className={`btn btn-sm ${defaultExecutionMode === "live" ? "btn-primary" : ""}`}
+                  onClick={() => onSaveSetting("defaultExecutionMode", "live")}
+                >
+                  Live Stream
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="section">

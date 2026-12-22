@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   auto_named INTEGER NOT NULL DEFAULT 1,
   pinned INTEGER NOT NULL DEFAULT 0,
   autonomy_mode TEXT NOT NULL DEFAULT 'supervised',
+  execution_mode TEXT NOT NULL DEFAULT 'standard',
   summary TEXT NOT NULL DEFAULT '',
   playbook_json TEXT NOT NULL,
   allow_os_utilities INTEGER NOT NULL DEFAULT 0,
@@ -208,6 +209,12 @@ function openDatabase(dbPath = ":memory:") {
     }
     raw.exec("PRAGMA foreign_keys = ON;");
     raw.exec(SCHEMA_SQL);
+    // Safe idempotent migration for pre-existing user databases.
+    try {
+      raw.exec("ALTER TABLE jobs ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'standard'");
+    } catch {
+      // Column already exists.
+    }
 
     return {
       engine: "node:sqlite",

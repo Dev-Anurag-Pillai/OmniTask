@@ -26,8 +26,9 @@ function normalizeModelName(model) {
   return raw.startsWith("models/") ? raw : `models/${raw}`;
 }
 
-// Persistent bidirectional WebSocket session streaming live JPEG screen frames
-// and receiving incremental text + tool calls with zero HTTP round-trip cold start.
+// Persistent bidirectional WebSocket session streaming change-gated JPEG screen
+// frames + optional 16 kHz PCM voice coaching audio and receiving incremental
+// text + asynchronous tool calls with zero HTTP round-trip cold start.
 function createLiveStreamSession({
   wsUrl,
   apiKey,
@@ -35,6 +36,7 @@ function createLiveStreamSession({
   systemInstruction = "",
   tools = [],
   temperature,
+  authMode = "api_key_header",
   onSetup = () => {},
   onText = () => {},
   onTurnComplete = () => {},
@@ -49,20 +51,28 @@ function createLiveStreamSession({
   const safeModel = normalizeModelName(model);
   if (!safeModel) throw Error("Select or enter a live streaming model ID.");
   const key = String(apiKey || "").trim();
-  if (!key) throw Error("Enter an API key for Cloud API — Live Stream Protocol (WebSocket).");
+  const isLoopback = /^ws:\/\/(?:127\.0\.0\.1|localhost|\[?::1\]?)(?::\d+)?\//i.test(`${safeUrl}/`);
+  if (!key && !isLoopback) {
+    throw Error("Enter an API key for Cloud API — Real-Time Live Stream (WebSocket).");
+  }
 
   let ws = null;
   let setupReady = false;
   let closed = false;
   let abortedHandler = null;
+  let sentFrames = 0;
+  let sentAudioChunks = 0;
+  let sentContextUpdates = 0;
+  let toolCallsReceived = 0;
+  let toolResponsesSent = 0;
 
   function sendJson(payload) {
-    if (!ws || ws.readyState !== 1) return false;
+    if (closed || !ws || ws.readyState !== 1) return false;
     ws.send(JSON.stringify(payload));
     return true;
   }
 
-  function close(reason = "closed") {
+  function close(reason = "closed", { immediate = false } = {}) {
     if (closed) return;
     closed = true;
     setupReady = false;
@@ -71,12 +81,17 @@ function createLiveStreamSession({
       abortedHandler = null;
     }
     if (ws) {
+      const sock = ws;
+      ws = null;
       try {
-        if (ws.readyState === 0 || ws.readyState === 1) ws.close(1000, reason.slice(0, 60));
+        if (immediate && typeof sock.terminate === "function") {
+          sock.terminate();
+        } else if (sock.readyState === 0 || sock.readyState === 1) {
+          sock.close(1000, reason.slice(0, 60));
+        }
       } catch {
         // Socket already torn down.
       }
-      ws = null;
     }
   }
 
@@ -103,9 +118,12 @@ function createLiveStreamSession({
       };
 
       try {
-        ws = new WebSocketImpl(safeUrl, {
-          headers: { "x-goog-api-key": key },
-        });
+        const headers = {};
+        if (key) {
+          if (authMode === "bearer") headers.Authorization = `Bearer ${key}`;
+          else headers["x-goog-api-key"] = key;
+        }
+        ws = new WebSocketImpl(safeUrl, { headers });
       } catch (err) {
         finishReject(err);
         return;
@@ -113,8 +131,8 @@ function createLiveStreamSession({
 
       if (signal) {
         abortedHandler = () => {
+          close("aborted", { immediate: true });
           finishReject(Error("Live stream aborted."));
-          close("aborted");
         };
         if (signal.aborted) {
           abortedHandler();
@@ -195,6 +213,7 @@ function createLiveStreamSession({
         }
 
         if (Array.isArray(msg?.toolCall?.functionCalls) && msg.toolCall.functionCalls.length) {
+          toolCallsReceived += msg.toolCall.functionCalls.length;
           onToolCall(
             msg.toolCall.functionCalls.map((fc, i) => ({
               id: fc.id || `live_call_${i}`,
@@ -239,7 +258,7 @@ function createLiveStreamSession({
   function sendFrame(dataUrl) {
     const img = parseDataUrl(dataUrl);
     if (!img) return false;
-    return sendJson({
+    const ok = sendJson({
       realtimeInput: {
         mediaChunks: [
           {
@@ -249,6 +268,44 @@ function createLiveStreamSession({
         ],
       },
     });
+    if (ok) sentFrames++;
+    return ok;
+  }
+
+  function sendAudioPcm(chunk, { sampleRate = 16000 } = {}) {
+    if (!chunk) return false;
+    let base64 = "";
+    if (Buffer.isBuffer(chunk)) base64 = chunk.toString("base64");
+    else if (chunk instanceof Uint8Array) base64 = Buffer.from(chunk).toString("base64");
+    else if (typeof chunk === "string") {
+      base64 = chunk.replace(/^data:audio\/[^;]+;base64,/i, "").trim();
+    }
+    if (!base64) return false;
+    const ok = sendJson({
+      realtimeInput: {
+        mediaChunks: [
+          {
+            mimeType: `audio/pcm;rate=${Math.round(sampleRate) || 16000}`,
+            data: base64,
+          },
+        ],
+      },
+    });
+    if (ok) sentAudioChunks++;
+    return ok;
+  }
+
+  function sendContextUpdate(text, { turnComplete = false } = {}) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    const ok = sendJson({
+      clientContent: {
+        turns: [{ role: "user", parts: [{ text: clean }] }],
+        turnComplete: !!turnComplete,
+      },
+    });
+    if (ok) sentContextUpdates++;
+    return ok;
   }
 
   function sendText(text, { turnComplete = true, imageDataUrl } = {}) {
@@ -269,7 +326,7 @@ function createLiveStreamSession({
 
   function sendToolResponses(responses) {
     if (!Array.isArray(responses) || !responses.length) return false;
-    return sendJson({
+    const ok = sendJson({
       toolResponse: {
         functionResponses: responses.map((r) => ({
           id: r.id,
@@ -278,14 +335,27 @@ function createLiveStreamSession({
         })),
       },
     });
+    if (ok) toolResponsesSent += responses.length;
+    return ok;
   }
 
   return {
     connect,
     sendFrame,
+    sendAudioPcm,
+    sendContextUpdate,
     sendText,
     sendToolResponses,
     close,
+    stats: () => ({
+      sentFrames,
+      sentAudioChunks,
+      sentContextUpdates,
+      toolCallsReceived,
+      toolResponsesSent,
+      setupReady,
+      closed,
+    }),
     isOpen: () => Boolean(!closed && setupReady && ws && ws.readyState === 1),
   };
 }

@@ -14,9 +14,11 @@ import {
 } from "lucide-react";
 import { call, subscribe } from "../api";
 import { startDictation } from "../voice";
+import { startLivePcmMic } from "../live-audio";
 import type {
   AudioStatus,
   AutonomyMode,
+  ExecutionMode,
   JobDetailPayload,
   RunStepRecord,
   TraceEntry,
@@ -39,6 +41,7 @@ interface JobWorkspaceProps {
   onToggleInspector: () => void;
   onRename: (name: string) => Promise<void>;
   onChangeMode: (mode: AutonomyMode) => Promise<void>;
+  onChangeExecutionMode: (mode: ExecutionMode) => Promise<void>;
   onTeach: (instruction: string) => Promise<void>;
   onToggleRun: () => Promise<void>;
   onToggleRecord: () => Promise<void>;
@@ -119,6 +122,7 @@ export function JobWorkspace({
   onToggleInspector,
   onRename,
   onChangeMode,
+  onChangeExecutionMode,
   onTeach,
   onToggleRun,
   onToggleRecord,
@@ -132,8 +136,46 @@ export function JobWorkspace({
   const [expandedStep, setExpandedStep] = useState<string | null>(null);
   const [coachSit, setCoachSit] = useState("When this obstacle happens again");
   const [coachBeh, setCoachBeh] = useState("");
+  const [liveVoiceOn, setLiveVoiceOn] = useState(false);
+  const stopLiveMicRef = useRef<(() => void) | null>(null);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isRunning && liveVoiceOn) {
+      stopLiveMicRef.current?.();
+      stopLiveMicRef.current = null;
+      setLiveVoiceOn(false);
+    }
+  }, [isRunning, liveVoiceOn]);
+
+  useEffect(() => {
+    return () => {
+      stopLiveMicRef.current?.();
+      stopLiveMicRef.current = null;
+    };
+  }, []);
+
+  async function toggleLiveVoiceCoaching() {
+    if (liveVoiceOn) {
+      stopLiveMicRef.current?.();
+      stopLiveMicRef.current = null;
+      setLiveVoiceOn(false);
+      return;
+    }
+    try {
+      const stop = await startLivePcmMic({
+        onChunk: (pcmBase64, sampleRate) => {
+          call("omnitask:runtime:live-audio", { pcmBase64, sampleRate }).catch(() => {});
+        },
+        onError: () => setLiveVoiceOn(false),
+      });
+      stopLiveMicRef.current = stop;
+      setLiveVoiceOn(true);
+    } catch {
+      setLiveVoiceOn(false);
+    }
+  }
 
   useEffect(() => {
     setTitle(detail.job.name);
@@ -224,9 +266,29 @@ export function JobWorkspace({
             <option value="supervised">Supervised</option>
             <option value="autonomous">Autonomous</option>
           </select>
+          <select
+            className="mode-select"
+            aria-label="Execution mode"
+            title="Standard runs turn-by-turn HTTP steps; Live Stream streams change-gated 1 FPS frames over WebSocket."
+            value={detail.job.executionMode || "standard"}
+            onChange={(e) => onChangeExecutionMode(e.target.value as ExecutionMode)}
+          >
+            <option value="standard">Standard</option>
+            <option value="live">Live Stream</option>
+          </select>
         </div>
 
         <div className="topbar-right">
+          {isRunning && detail.job.executionMode === "live" && (
+            <button
+              className={`btn btn-sm ${liveVoiceOn ? "btn-primary" : ""}`}
+              title="Stream live 16 kHz microphone audio for mid-action voice coaching"
+              onClick={toggleLiveVoiceCoaching}
+            >
+              {liveVoiceOn ? <Mic size={13} /> : <MicOff size={13} />}
+              {liveVoiceOn ? "Live voice on" : "Voice coach"}
+            </button>
+          )}
           {openIncidents > 0 && (
             <button className="btn btn-sm" onClick={onOpenIncidents}>
               {openIncidents} incident{openIncidents > 1 ? "s" : ""}

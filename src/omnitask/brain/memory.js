@@ -28,6 +28,7 @@ function mapJob(row) {
     autoNamed: !!row.auto_named,
     pinned: !!row.pinned,
     autonomyMode: row.autonomy_mode,
+    executionMode: row.execution_mode === "live" ? "live" : "standard",
     summary: row.summary,
     playbook: safeParse(row.playbook_json, emptyPlaybook()),
     allowOsUtilities: !!row.allow_os_utilities,
@@ -128,8 +129,8 @@ function createMemoryStore(db) {
     const ts = nowIso();
     const playbook = { ...emptyPlaybook(), ...(input.playbook || {}) };
     db.run(
-      `INSERT INTO jobs (id, name, auto_named, pinned, autonomy_mode, summary, playbook_json, allow_os_utilities, max_steps, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO jobs (id, name, auto_named, pinned, autonomy_mode, execution_mode, summary, playbook_json, allow_os_utilities, max_steps, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       String(input.name || "Untitled Job").trim().slice(0, 120),
       input.autoNamed === false ? 0 : 1,
@@ -137,6 +138,7 @@ function createMemoryStore(db) {
       ["guide", "dry_run", "supervised", "autonomous"].includes(input.autonomyMode)
         ? input.autonomyMode
         : "supervised",
+      input.executionMode === "live" ? "live" : "standard",
       String(input.summary || "").slice(0, 500),
       JSON.stringify(playbook),
       input.allowOsUtilities ? 1 : 0,
@@ -174,6 +176,10 @@ function createMemoryStore(db) {
       autonomyMode: ["guide", "dry_run", "supervised", "autonomous"].includes(patch.autonomyMode)
         ? patch.autonomyMode
         : current.autonomyMode,
+      executionMode:
+        patch.executionMode === "live" || patch.executionMode === "standard"
+          ? patch.executionMode
+          : current.executionMode,
       summary: patch.summary !== undefined ? String(patch.summary).slice(0, 500) : current.summary,
       playbook: patch.playbook !== undefined ? { ...emptyPlaybook(), ...patch.playbook } : current.playbook,
       allowOsUtilities: patch.allowOsUtilities !== undefined ? !!patch.allowOsUtilities : current.allowOsUtilities,
@@ -182,13 +188,14 @@ function createMemoryStore(db) {
     const ts = nowIso();
     db.run(
       `UPDATE jobs
-       SET name = ?, auto_named = ?, pinned = ?, autonomy_mode = ?, summary = ?, playbook_json = ?,
+       SET name = ?, auto_named = ?, pinned = ?, autonomy_mode = ?, execution_mode = ?, summary = ?, playbook_json = ?,
            allow_os_utilities = ?, max_steps = ?, updated_at = ?
        WHERE id = ?`,
       next.name,
       next.autoNamed ? 1 : 0,
       next.pinned ? 1 : 0,
       next.autonomyMode,
+      next.executionMode,
       next.summary,
       JSON.stringify(next.playbook),
       next.allowOsUtilities ? 1 : 0,
@@ -207,6 +214,7 @@ function createMemoryStore(db) {
       autoNamed: false,
       pinned: false,
       autonomyMode: orig.autonomyMode,
+      executionMode: orig.executionMode,
       summary: orig.summary,
       playbook: orig.playbook,
       allowOsUtilities: orig.allowOsUtilities,

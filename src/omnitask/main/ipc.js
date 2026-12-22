@@ -10,6 +10,7 @@ function registerIpcHandlers({
   researcher,
   compiler,
   coaching,
+  runtime,
   scheduler,
   recorder,
   secrets,
@@ -58,6 +59,7 @@ function registerIpcHandlers({
         schedulerPaused: memory.getSetting("schedulerPaused", false),
         whisperPort: memory.getSetting("whisperPort", 8178),
         defaultAutonomyMode: memory.getSetting("defaultAutonomyMode", "supervised"),
+        defaultExecutionMode: memory.getSetting("defaultExecutionMode", "standard"),
         hasCompletedOnboarding: memory.getSetting("hasCompletedOnboarding", false),
         hideWindowDuringRuns: memory.getSetting("hideWindowDuringRuns", false),
         allowWebResearch: memory.getSetting("allowWebResearch", true),
@@ -174,6 +176,12 @@ function registerIpcHandlers({
     if (recorder.isRecording()) recorder.cancel();
     broadcast("omnitask:interrupt", { reason: "Emergency stop triggered from UI" });
     return true;
+  });
+
+  handle("omnitask:runtime:live-audio", ({ pcmBase64, sampleRate = 16000 }) => {
+    if (!pcmBase64 || typeof pcmBase64 !== "string") return { sent: false };
+    const sent = runtime?.pushLiveAudioPcm?.(pcmBase64, { sampleRate }) || false;
+    return { sent };
   });
 
   // Runs & Incidents

@@ -315,6 +315,7 @@ function initApp() {
     researcher,
     compiler,
     coaching,
+    runtime,
     scheduler,
     recorder,
     secrets,

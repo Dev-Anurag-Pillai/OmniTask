@@ -1,4 +1,5 @@
 export type AutonomyMode = "guide" | "dry_run" | "supervised" | "autonomous";
+export type ExecutionMode = "standard" | "live";
 export type PriorityLevel = "critical" | "normal" | "background";
 export type ScheduleType = "once" | "cron" | "interval" | "chain" | "folder" | "window" | "webhook";
 export type NavTab = "jobs" | "schedule" | "logs" | "settings";
@@ -26,6 +27,7 @@ export interface JobRecord {
   autoNamed: boolean;
   pinned: boolean;
   autonomyMode: AutonomyMode;
+  executionMode: ExecutionMode;
   summary: string;
   playbook: LivingSkillPlaybook;
   allowOsUtilities: boolean;
@@ -228,6 +230,7 @@ export interface BootstrapPayload {
     schedulerPaused: boolean;
     whisperPort: number;
     defaultAutonomyMode: AutonomyMode;
+    defaultExecutionMode: ExecutionMode;
     hasCompletedOnboarding: boolean;
     hideWindowDuringRuns: boolean;
     allowWebResearch: boolean;

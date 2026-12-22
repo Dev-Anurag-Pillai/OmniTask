@@ -410,7 +410,7 @@ test("Runtime runs live_websocket end-to-end streaming frames and executing tool
       if (msg.realtimeInput?.mediaChunks?.[0]) {
         pushedFrames.push(msg.realtimeInput.mediaChunks[0].data);
       }
-      if (msg.clientContent) {
+      if (msg.clientContent?.turnComplete) {
         setImmediate(() => {
           frameListener?.({ image: "data:image/jpeg;base64,QUFBQQ==", timestamp: Date.now() });
           this.emit(
@@ -457,28 +457,25 @@ test("Runtime runs live_websocket end-to-end streaming frames and executing tool
       frameListener = null;
     };
   };
+  let afterPress = false;
   motor.captureScreen = async () => ({
-    image: "data:image/jpeg;base64,INIT",
-    activeWindow: { title: "Desktop" },
+    image: afterPress ? "data:image/jpeg;base64,QkJCQg==" : "data:image/jpeg;base64,INIT",
+    activeWindow: { title: afterPress ? "Settings" : "Desktop" },
     controls: [],
     captureMode: "dxgi-stream",
     captureMs: 11,
   });
-  motor.waitForFrameChange = async () => ({
-    changed: true,
-    waitedMs: 95,
-    frame: {
-      image: "data:image/jpeg;base64,QkJCQg==",
-      activeWindow: { title: "Settings" },
-      controls: [],
-      captureMode: "dxgi-stream",
-      captureMs: 12,
-    },
-  });
+  const origPress = motor.keyboard.press;
+  motor.keyboard.press = async (k) => {
+    afterPress = true;
+    return origPress(k);
+  };
 
   const runtime = createAutonomousRuntime({ motor, memory, wait: async () => {} });
   const res = await runtime.runJob({
     jobId: job.id,
+    frameIntervalMs: 30,
+    actionSettleMs: 10,
     llmConfig: {
       protocol: "live_websocket",
       baseUrl: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
@@ -490,8 +487,7 @@ test("Runtime runs live_websocket end-to-end streaming frames and executing tool
   assert.equal(res.run.status, "completed");
   assert.equal(res.run.summary, "Settings opened live.");
   assert.deepEqual(pressed, ["meta+i"]);
-  assert.ok(pushedFrames.includes("QUFBQQ=="));
-  assert.ok(pushedFrames.includes("QkJCQg=="));
+  assert.ok(pushedFrames.includes("QkJCQg=="), "Expected changed post-action frame to be streamed");
   motor.dispose();
   db.close();
 });

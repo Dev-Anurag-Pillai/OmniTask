@@ -769,7 +769,7 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
         if (!String(merged.apiKey || "").trim()) {
           return {
             ok: false,
-            message: "Enter an API key for Cloud API — Live Stream Protocol (WebSocket).",
+            message: "Enter an API key for Cloud API — Real-Time Live Stream (WebSocket).",
             models: [],
           };
         }

@@ -4,6 +4,7 @@ import { call, subscribe } from "./api";
 import type {
   AutonomyMode,
   BootstrapPayload,
+  ExecutionMode,
   IncidentRecord,
   InteractionPrefs,
   JobDetailPayload,
@@ -171,6 +172,7 @@ function StudioApp() {
       name: "Untitled Job",
       autoNamed: true,
       autonomyMode: boot?.settings.defaultAutonomyMode || "supervised",
+      executionMode: boot?.settings.defaultExecutionMode || "standard",
     });
     await refreshAll();
     setSelectedJobId(created.id);
@@ -258,6 +260,9 @@ function StudioApp() {
             onRename={(name) => handleSaveJobPatch(jobDetail.job.id, { name, autoNamed: false })}
             onChangeMode={(autonomyMode: AutonomyMode) =>
               handleSaveJobPatch(jobDetail.job.id, { autonomyMode })
+            }
+            onChangeExecutionMode={(executionMode: ExecutionMode) =>
+              handleSaveJobPatch(jobDetail.job.id, { executionMode })
             }
             onTeach={async (instruction) => {
               setIsTeaching(true);
@@ -421,6 +426,7 @@ function StudioApp() {
           hideWindowDuringRuns={boot.settings.hideWindowDuringRuns}
           allowWebResearch={boot.settings.allowWebResearch ?? true}
           enableFastPath={boot.settings.enableFastPath ?? true}
+          defaultExecutionMode={boot.settings.defaultExecutionMode || "standard"}
           hotkey={boot.settings.hotkey}
           interactionPrefs={boot.settings.interactionPrefs}
           sidebarOpen={sidebarOpen}

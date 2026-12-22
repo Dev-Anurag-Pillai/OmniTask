@@ -6,6 +6,7 @@ const { verifyTransition } = require("./verifier");
 const { logIncident, saveScreenshot } = require("./incident-log");
 const { createStageTracker } = require("./stage-tracker");
 const { searchKnowledge, formatKnowledgeForPrompt } = require("../brain/knowledge");
+const { runLiveStreamJob: runDedicatedLiveStreamJob } = require("./live-loop");
 
 const UTILITY_TYPES = new Set([
   "clipboard_read",
@@ -778,446 +779,21 @@ function createAutonomousRuntime({
     return { kind: "timeout" };
   }
 
-  async function runLiveStreamJob({
-    job,
-    run,
-    rules,
-    stageTracker,
-    autonomyMode,
-    llmConfig,
-    maxSteps,
-    recordTrace,
-    runStartMs,
-    history,
-    trace,
-  }) {
-    let unsubscribeFrames = null;
-    let session = null;
-    let finishPayload = null;
-    let streamError = null;
-    let stepIndex = 0;
-    let wakeResolve = null;
-    const toolQueue = [];
-
-    const wake = () => {
-      if (wakeResolve) {
-        const fn = wakeResolve;
-        wakeResolve = null;
-        fn();
-      }
-    };
-    const waitForNextBatch = (timeoutMs = 30000) =>
-      new Promise((resolve) => {
-        if (toolQueue.length || finishPayload || streamError || motor.safety.isAborted()) {
-          resolve();
-          return;
-        }
-        const timer = setTimeout(() => {
-          wakeResolve = null;
-          resolve();
-        }, timeoutMs);
-        timer.unref?.();
-        wakeResolve = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-
-    const onAbort = () => wake();
-    motor.safety.getSignal()?.addEventListener("abort", onAbort, { once: true });
-
-    try {
-      recordTrace("Starting live screen stream");
-      if (motor.liveScreen?.start) {
-        const info = await motor.liveScreen.start({ maxWidth: 1280, fps: 15 });
-        recordTrace(
-          info?.ok
-            ? `Live stream ready (${info.mode} · init ${info.initMs}ms)`
-            : `Capture mode: ${info?.mode || "fallback"}`,
-        );
-      }
-
-      const initialFrame = await motor.captureScreen({ includeControls: true });
-      recordTrace(
-        `Connecting live WebSocket`,
-        `${llmConfig.protocol} / ${llmConfig.model}`,
-      );
-
-      let latestText = "";
-      session = motor.llm.openLiveStream({
-        ...llmConfig,
-        wsUrl: llmConfig.baseUrl,
-        systemInstruction: LIVE_STREAM_SYSTEM_PROMPT,
-        tools: buildLiveTools(job),
-        signal: motor.safety.getSignal(),
-        onText: (chunk) => {
-          latestText += chunk;
-        },
-        onTurnComplete: () => {
-          if (latestText.trim()) {
-            recordTrace("Model note", latestText.trim().slice(0, 180));
-            latestText = "";
-          }
-        },
-        onToolCall: (calls) => {
-          toolQueue.push(calls);
-          wake();
-        },
-        onError: (err) => {
-          streamError = err;
-          wake();
-        },
-        onClose: ({ wasOpen, reason }) => {
-          if (!finishPayload && wasOpen && !motor.safety.isAborted() && !streamError) {
-            streamError = Error(`Live WebSocket closed unexpectedly${reason ? `: ${reason}` : "."}`);
-          }
-          wake();
-        },
-      });
-
-      const conn = await session.connect({ timeoutMs: 12000 });
-      recordTrace(`Live WebSocket connected in ${conn.connectMs}ms`, conn.model);
-
-      if (motor.liveScreen?.subscribeFrames) {
-        unsubscribeFrames = await motor.liveScreen.subscribeFrames(
-          (f) => {
-            if (session?.isOpen() && f?.image) session.sendFrame(f.image);
-          },
-          { intervalMs: 900, quality: 0.68 },
-        );
-      }
-
-      const liveKnowledge = formatKnowledgeForPrompt(
-        searchKnowledge(memory, `${job.name} ${job.playbook?.goal || ""}`, { limit: 3 }),
-        { maxChars: 650 },
-      );
-      const introPrompt = [
-        `AUTONOMY MODE: ${autonomyMode.toUpperCase()}`,
-        stageTracker?.hasStages()
-          ? `STAGE PROGRESS (0/${stageTracker.stages.length} completed — call complete_stage for each stage, NEVER call finish_job early!):\nNOTE: Job title "${job.name}" may only describe Stage 1.\n${stageTracker.formatChecklist()}`
-          : "",
-        `JOB GOAL: ${job.playbook?.goal || job.name}`,
-        liveKnowledge ? `BASELINE KNOWLEDGE:\n${liveKnowledge}` : "",
-        `PLAYBOOK:\n${JSON.stringify(job.playbook, null, 2)}`,
-        `PERMANENT LEARNED RULES:\n${formatRulesBlock(rules)}`,
-        `WORKING MEMORY:\n${JSON.stringify(memory.memorySnapshot(run.id), null, 2)}`,
-        `ACTIVE WINDOW: ${initialFrame.activeWindow?.title || "unknown"}`,
-        /^omnitask\b/i.test(String(initialFrame.activeWindow?.title || ""))
-          ? "WARNING: OmniTask itself is focused. Do NOT click OmniTask's Run/Stop/UI buttons — use OS shortcuts, launch_app, or focus_window."
-          : "",
-        `OS UTILITIES ALLOWED: ${job.allowOsUtilities ? "yes" : "no"}`,
-        "Execute ALL stages step by step using the provided tools while watching the live screen stream.",
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-
-      session.sendText(introPrompt, { turnComplete: true, imageDataUrl: initialFrame.image });
-
-      while (!finishPayload && !streamError && !motor.safety.isAborted() && stepIndex < maxSteps) {
-        await waitForNextBatch(35000);
-        if (motor.safety.isAborted() || streamError || finishPayload) break;
-        if (!toolQueue.length) {
-          throw Error("Timed out waiting for next action from live WebSocket model.");
-        }
-
-        const calls = toolQueue.shift();
-        const responses = [];
-        for (const call of calls) {
-          if (motor.safety.isAborted()) break;
-          const startedAt = Date.now();
-          const args = call.arguments || {};
-
-          if (call.name === "memory_op") {
-            applyMemoryOps(memory, run.id, job.id, [args]);
-            responses.push({
-              id: call.id,
-              name: call.name,
-              response: { ok: true, memory: memory.memorySnapshot(run.id) },
-            });
-            continue;
-          }
-
-          if (call.name === "complete_stage") {
-            const newly = stageTracker?.markCompleted(args.stageIds) || [];
-            if (stageTracker?.hasStages()) {
-              memory.memorySet(run.id, job.id, "_stage_progress", stageTracker.snapshot());
-              recordTrace(
-                newly.length ? `Stage completed (${stageTracker.completed().length}/${stageTracker.stages.length})` : "Stage tracker checked",
-                stageTracker.progressLabel(),
-              );
-            }
-            responses.push({
-              id: call.id,
-              name: call.name,
-              response: {
-                ok: true,
-                marked: newly,
-                progress: stageTracker?.snapshot() || null,
-                nextStage: stageTracker?.currentStage() || null,
-              },
-            });
-            continue;
-          }
-
-          if (call.name === "finish_job") {
-            const mustFinishStages =
-              stageTracker?.hasStages() &&
-              !stageTracker.allCompleted() &&
-              (stageTracker.stages.length >= 2 || history.length === 0);
-            if (mustFinishStages) {
-              const cur = stageTracker.currentStage();
-              const remCount = stageTracker.remaining().length;
-              recordTrace(
-                `Blocked early finish — ${remCount} stage(s) left`,
-                `Next: ${stageTracker.progressLabel()}`,
-              );
-              responses.push({
-                id: call.id,
-                name: call.name,
-                response: {
-                  ok: false,
-                  error: `Cannot finish yet: ${remCount} playbook stage(s) remain uncompleted. Next stage is Stage ${(cur?.index ?? 0) + 1}/${stageTracker.stages.length}: "${cur?.title || ""}". Execute it and call complete_stage before finish_job.`,
-                  nextStage: cur,
-                  progress: stageTracker.snapshot(),
-                },
-              });
-              continue;
-            }
-            const summary = args.summary || "Job completed successfully.";
-            const step = memory.addRunStep(run.id, {
-              stepIndex,
-              observeSummary: "Live stream verified",
-              thinkReason: summary,
-              action: { type: "done", summary },
-              expectedPostcondition: "",
-              verifyStatus: "verified",
-              verifyDetail: summary,
-              memorySnapshot: memory.memorySnapshot(run.id),
-              durationMs: Date.now() - startedAt,
-            });
-            history.push(step);
-            stepIndex++;
-            recordTrace("Completed", summary);
-            finishPayload = { status: "completed", summary };
-            responses.push({ id: call.id, name: call.name, response: { ok: true } });
-            break;
-          }
-
-          if (call.name === "report_incident") {
-            const title = args.title || "Obstacle reported during live stream";
-            const snap = await motor.captureScreen({ includeControls: false });
-            const incident = logIncident({
-              memory,
-              screenshotsDir,
-              runId: run.id,
-              jobId: job.id,
-              stepIndex,
-              title,
-              context: { details: args.details, memory: memory.memorySnapshot(run.id) },
-              screenshotDataUrl: snap.image,
-            });
-            finishPayload = { status: "failed", summary: `Incident logged: ${incident.title}`, incident };
-            responses.push({ id: call.id, name: call.name, response: { ok: true } });
-            break;
-          }
-
-          if (call.name === "web_search") {
-            const execRes = await executeAction(
-              job,
-              { type: "web_search", query: args.query },
-              autonomyMode,
-              initialFrame,
-              { llmConfig, runId: run.id },
-            );
-            recordTrace(
-              execRes.researchResult?.cached ? "Research (cached memory)" : "Research (web -> memory)",
-              String(args.query || "").slice(0, 80),
-            );
-            responses.push({
-              id: call.id,
-              name: call.name,
-              response: {
-                ok: execRes.ok,
-                cached: !!execRes.researchResult?.cached,
-                detail: execRes.detail,
-              },
-            });
-            continue;
-          }
-
-          if (call.name === "desktop_action" || call.name === "os_utility") {
-            const action = normalizeAction(args) || { ...args };
-            const isUtility = UTILITY_TYPES.has(action.type);
-            if (requiresConfirmation(autonomyMode, action, action.reasoning || "")) {
-              const beforeImg = motor.liveScreen?.latestFrame?.()?.image || "";
-              const approved = await motor.safety.requestConfirmation({
-                kind: action.type === "utility_exec" ? "utility" : "custom",
-                title: `Approve ${action.type}: ${action.targetLabel || action.text || action.to || action.path || ""}`.trim(),
-                details: action.reasoning || "",
-                previewImage: beforeImg,
-                riskLevel: "high",
-                signal: motor.safety.getSignal(),
-              });
-              if (!approved) {
-                finishPayload = { status: "stopped", summary: "User declined action confirmation." };
-                responses.push({ id: call.id, name: call.name, response: { ok: false, error: "User denied" } });
-                break;
-              }
-            }
-
-            const beforeFrame = await motor.captureScreen({ includeControls: false });
-            await motor.liveScreen?.markBaseline?.();
-            recordTrace(`Step ${stepIndex + 1} · ${action.type}`, action.reasoning || action.targetLabel || "");
-            const execRes = await executeAction(job, action, autonomyMode, beforeFrame, { llmConfig, runId: run.id });
-            if (execRes.utilityResult !== undefined) {
-              memory.memorySet(run.id, job.id, "_last_utility_result", execRes.utilityResult);
-            }
-
-            let afterFrame = beforeFrame;
-            let waitedMs = 0;
-            let changed = true;
-            if (!isUtility) {
-              const waitRes = await waitAfterGuiActions({
-                actions: [action],
-                beforeFrame,
-                signal: motor.safety.getSignal(),
-              });
-              afterFrame = waitRes.frame;
-              waitedMs = waitRes.waitedMs;
-              changed = waitRes.changed;
-              if (session.isOpen() && afterFrame.image) session.sendFrame(afterFrame.image);
-            }
-
-            const verifyStatus = execRes.ok ? (changed || isUtility ? "verified" : "failed") : "failed";
-            const verifyDetail = !execRes.ok
-              ? execRes.detail
-              : isUtility
-                ? execRes.detail
-                : changed
-                  ? `Screen updated in ${waitedMs}ms (${afterFrame.activeWindow?.title || "Desktop"})`
-                  : `No pixel/window change within ${waitedMs}ms`;
-
-            const step = memory.addRunStep(run.id, {
-              stepIndex,
-              observeSummary: `${beforeFrame.captureMode || "live"} · ${beforeFrame.captureMs ?? 0}ms`,
-              thinkReason: action.reasoning || "",
-              action,
-              expectedPostcondition: action.expectedPostcondition || "",
-              verifyStatus,
-              verifyDetail,
-              memorySnapshot: memory.memorySnapshot(run.id),
-              durationMs: Date.now() - startedAt,
-            });
-            history.push(step);
-            stepIndex++;
-            recordTrace(`Step ${stepIndex} · ${verifyStatus}`, verifyDetail);
-            onEvent({ type: "step_completed", run, step });
-
-            responses.push({
-              id: call.id,
-              name: call.name,
-              response: {
-                ok: execRes.ok,
-                detail: verifyDetail,
-                changed,
-                waitedMs,
-                activeWindow: afterFrame.activeWindow?.title || "",
-                memory: memory.memorySnapshot(run.id),
-                ...(execRes.utilityResult !== undefined ? { result: execRes.utilityResult } : {}),
-              },
-            });
-          } else {
-            responses.push({ id: call.id, name: call.name, response: { ok: false, error: `Unknown tool: ${call.name}` } });
-          }
-        }
-
-        if (responses.length && session.isOpen()) {
-          session.sendToolResponses(responses);
-        }
-      }
-
-      if (streamError) throw streamError;
-      if (motor.safety.isAborted()) {
-        const stopped = memory.updateRun(run.id, {
-          status: "stopped",
-          summary: motor.safety.getAbortReason() || "Stopped by user (Esc).",
-        });
-        memory.addMessage(job.id, {
-          role: "assistant",
-          kind: "execution_event",
-          content: stopped.summary,
-          metadata: { runId: run.id, status: "stopped", durationMs: Date.now() - runStartMs, trace },
-        });
-        onEvent({ type: "run_finished", run: stopped, job });
-        return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
-      }
-
-      if (finishPayload?.status === "completed") {
-        const doneRun = memory.updateRun(run.id, { status: "completed", summary: finishPayload.summary });
-        memory.addMessage(job.id, {
-          role: "assistant",
-          kind: "execution_event",
-          content: doneRun.summary,
-          metadata: { runId: run.id, status: "completed", steps: history.length, durationMs: Date.now() - runStartMs, trace },
-        });
-        onEvent({ type: "run_finished", run: doneRun, job });
-        return { run: doneRun, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
-      }
-
-      if (finishPayload?.status === "stopped") {
-        const stopped = memory.updateRun(run.id, { status: "stopped", summary: finishPayload.summary });
-        memory.addMessage(job.id, {
-          role: "assistant",
-          kind: "execution_event",
-          content: stopped.summary,
-          metadata: { runId: run.id, status: "stopped", durationMs: Date.now() - runStartMs, trace },
-        });
-        onEvent({ type: "run_finished", run: stopped, job });
-        return { run: stopped, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
-      }
-
-      if (finishPayload?.status === "failed") {
-        const failed = memory.updateRun(run.id, {
-          status: "failed",
-          summary: finishPayload.summary,
-          errorMessage: finishPayload.summary,
-        });
-        onEvent({ type: "run_finished", run: failed, job, incident: finishPayload.incident });
-        return { run: failed, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
-      }
-
-      const incident = logIncident({
-        memory,
-        screenshotsDir,
-        runId: run.id,
-        jobId: job.id,
-        stepIndex,
-        title: `Reached maximum step budget (${maxSteps}) during live stream run.`,
-        context: { memory: memory.memorySnapshot(run.id), trace },
-      });
-      const failed = memory.updateRun(run.id, {
-        status: "failed",
-        summary: incident.title,
-        errorMessage: incident.title,
-      });
-      onEvent({ type: "run_finished", run: failed, job, incident });
-      return { run: failed, steps: history, incidents: memory.listIncidents({ runId: run.id }) };
-    } finally {
-      motor.safety.getSignal()?.removeEventListener("abort", onAbort);
-      unsubscribeFrames?.();
-      session?.close("run finished");
-    }
-  }
+  let activeLiveSession = null;
 
   async function runJob({
     jobId,
     triggerSource = "manual",
     autonomyModeOverride,
+    executionModeOverride,
     llmConfig,
     maxRetriesPerStep = 2,
     externalRunId,
     abortSignal,
     seedMemory,
+    frameIntervalMs,
+    actionSettleMs,
+    idleTimeoutMs,
   } = {}) {
     const job = memory.getJob(jobId);
     if (!job) throw Error(`Job not found: ${jobId}`);
@@ -1283,13 +859,30 @@ function createAutonomousRuntime({
     onEvent({ type: "run_started", run, job });
 
     try {
+      const requestedExecutionMode = executionModeOverride || job.executionMode || "standard";
+      const wantsLiveStream =
+        requestedExecutionMode === "live" || llmConfig?.protocol === "live_websocket";
+
       if (
-        llmConfig?.protocol === "live_websocket" &&
+        requestedExecutionMode === "live" &&
+        llmConfig?.protocol !== "live_websocket" &&
+        (autonomyMode === "supervised" || autonomyMode === "autonomous")
+      ) {
+        throw Error(
+          "Live Stream mode requires selecting 'Cloud API — Real-Time Live Stream (WebSocket)' in Settings (or switching this job to Standard mode).",
+        );
+      }
+
+      if (
+        wantsLiveStream &&
         (autonomyMode === "supervised" || autonomyMode === "autonomous") &&
-        !llmConfig.overrideComplete &&
+        !llmConfig?.overrideComplete &&
         typeof motor.llm.openLiveStream === "function"
       ) {
-        return await runLiveStreamJob({
+        return await runDedicatedLiveStreamJob({
+          motor,
+          memory,
+          screenshotsDir,
           job,
           run,
           rules,
@@ -1301,6 +894,17 @@ function createAutonomousRuntime({
           runStartMs,
           history,
           trace,
+          executeAction,
+          applyMemoryOps,
+          logIncidentFn: logIncident,
+          onEvent,
+          wait,
+          frameIntervalMs,
+          actionSettleMs,
+          idleTimeoutMs,
+          onLiveSession: (sess) => {
+            activeLiveSession = sess;
+          },
         });
       }
 
@@ -2396,7 +2000,12 @@ function createAutonomousRuntime({
     }
   }
 
-  return { runJob };
+  return {
+    runJob,
+    pushLiveAudioPcm: (chunk, opts) => activeLiveSession?.pushAudioPcm?.(chunk, opts) || false,
+    pushLiveVoiceNote: (text) => activeLiveSession?.pushVoiceNote?.(text) || false,
+    getLiveStats: () => activeLiveSession?.stats?.() || null,
+  };
 }
 
 module.exports = {

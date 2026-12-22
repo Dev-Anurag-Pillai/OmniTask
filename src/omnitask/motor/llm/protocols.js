@@ -64,7 +64,7 @@ const PROTOCOLS = Object.freeze([
   },
   {
     id: "live_websocket",
-    label: "Cloud API — Live Stream Protocol (WebSocket)",
+    label: "Cloud API — Real-Time Live Stream (WebSocket)",
     category: "cloud",
     transport: "websocket",
     defaultBaseUrl:
@@ -72,7 +72,8 @@ const PROTOCOLS = Object.freeze([
     requiresApiKey: true,
     supportsVision: true,
     supportsTools: true,
-    endpointHint: "WSS bidirectional live streaming endpoint for real-time screen frames and tool calls.",
+    endpointHint:
+      "WSS bidirectional live streaming endpoint (BidiGenerateContent) for continuous 1 FPS frames, live voice coaching, and async tool calls.",
   },
   {
     id: "custom_rest",
@@ -125,7 +126,10 @@ function validateBaseUrl(protocolId, rawUrl) {
     throw Error("Do not embed credentials inside the endpoint URL.");
   }
   if (proto.transport === "websocket") {
-    if (proto.category === "cloud" && parsed.protocol !== "wss:") {
+    const isLoopbackWs =
+      parsed.protocol === "ws:" &&
+      ["127.0.0.1", "localhost", "::1"].includes(parsed.hostname);
+    if (proto.category === "cloud" && parsed.protocol !== "wss:" && !isLoopbackWs) {
       throw Error("Cloud live stream endpoints must use WSS (TLS).");
     }
     if (parsed.protocol !== "wss:" && parsed.protocol !== "ws:") {
