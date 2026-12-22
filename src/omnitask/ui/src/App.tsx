@@ -10,6 +10,8 @@ import type {
   JobDetailPayload,
   JobRecord,
   LLMConfigView,
+  LLMProfile,
+  LLMRoles,
   NavTab,
   PriorityLevel,
   RunRecord,
@@ -438,6 +440,10 @@ function StudioApp() {
           version={boot.version}
           protocols={boot.protocols}
           llmConfig={boot.llmConfig}
+          llmProfiles={boot.llmProfiles || []}
+          llmRoles={boot.llmRoles || { standard: "", live: "", reasoning: "", fallback: "" }}
+          roleMeta={boot.roleMeta || []}
+          skillsDir={boot.skillsDir || ""}
           audioStatus={boot.audioStatus}
           theme={theme}
           startAtLogin={boot.settings.startAtLogin}
@@ -445,6 +451,7 @@ function StudioApp() {
           allowWebResearch={boot.settings.allowWebResearch ?? true}
           enableFastPath={boot.settings.enableFastPath ?? true}
           allowAutoFallback={boot.settings.allowAutoFallback ?? true}
+          allowSelfBuiltSkills={boot.settings.allowSelfBuiltSkills ?? true}
           defaultExecutionMode={boot.settings.defaultExecutionMode || "standard"}
           hotkey={boot.settings.hotkey}
           interactionPrefs={boot.settings.interactionPrefs}
@@ -452,6 +459,11 @@ function StudioApp() {
           onOpenSidebar={() => setSidebarOpen(true)}
           onSaveLlmConfig={(cfg: LLMConfigView) =>
             setBoot((prev) => (prev ? { ...prev, llmConfig: cfg } : prev))
+          }
+          onUpdateRouting={(profiles: LLMProfile[], roles: LLMRoles) =>
+            setBoot((prev) =>
+              prev ? { ...prev, llmProfiles: profiles, llmRoles: roles } : prev,
+            )
           }
           onSaveInteractionPrefs={async (next: InteractionPrefs) => {
             setBoot((prev) =>

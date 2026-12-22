@@ -175,6 +175,23 @@ CREATE TABLE IF NOT EXISTS learned_procedures (
   FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS custom_skills (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  runtime TEXT NOT NULL DEFAULT 'python',
+  entry_file TEXT NOT NULL,
+  args_hint TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '',
+  packages_json TEXT NOT NULL DEFAULT '[]',
+  created_by_job_id TEXT,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_verified_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_job ON messages(job_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_rules_job ON learned_rules(job_id, active);
 CREATE INDEX IF NOT EXISTS idx_runs_job ON runs(job_id, started_at DESC);
@@ -184,6 +201,7 @@ CREATE INDEX IF NOT EXISTS idx_schedules_enabled ON schedules(enabled, next_run_
 CREATE INDEX IF NOT EXISTS idx_queue_state ON queue_items(state, enqueued_at);
 CREATE INDEX IF NOT EXISTS idx_knowledge_cat ON knowledge_entries(category, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_procedures_job ON learned_procedures(job_id);
+CREATE INDEX IF NOT EXISTS idx_custom_skills_name ON custom_skills(name);
 `;
 
 // Wraps Node's built-in node:sqlite (DatabaseSync) when available, with atomic

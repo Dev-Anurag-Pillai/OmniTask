@@ -851,6 +851,128 @@ function createMemoryStore(db) {
     return (db.run("DELETE FROM learned_procedures WHERE job_id = ?", jobId)?.changes || 0) > 0;
   }
 
+  // -------- Autonomous Self-Built Skills (Dynamic Toolsmith Registry) --------
+  function mapCustomSkill(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description || "",
+      runtime: row.runtime || "python",
+      entryFile: row.entry_file,
+      argsHint: row.args_hint || "",
+      tags: row.tags || "",
+      packages: safeParse(row.packages_json, []),
+      createdByJobId: row.created_by_job_id || null,
+      useCount: row.use_count || 0,
+      failCount: row.fail_count || 0,
+      lastVerifiedAt: row.last_verified_at || null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function saveCustomSkill(input = {}) {
+    const cleanName = String(input.name || "").trim().toLowerCase();
+    if (!cleanName) throw Error("Custom skill name is required.");
+    const ts = nowIso();
+    const existing = db.get("SELECT * FROM custom_skills WHERE name = ?", cleanName);
+    const packages = Array.isArray(input.packages) ? [...new Set(input.packages.map((p) => String(p).trim()).filter(Boolean))] : [];
+    if (existing) {
+      db.run(
+        `UPDATE custom_skills
+         SET description = ?, runtime = ?, entry_file = ?, args_hint = ?, tags = ?, packages_json = ?,
+             last_verified_at = COALESCE(?, last_verified_at), updated_at = ?
+         WHERE id = ?`,
+        input.description !== undefined ? String(input.description).trim().slice(0, 400) : existing.description,
+        input.runtime || existing.runtime,
+        input.entryFile || existing.entry_file,
+        input.argsHint !== undefined ? String(input.argsHint).trim().slice(0, 240) : existing.args_hint,
+        input.tags !== undefined ? String(input.tags).trim().slice(0, 200) : existing.tags,
+        JSON.stringify(packages.length ? packages : safeParse(existing.packages_json, [])),
+        input.verified ? ts : null,
+        ts,
+        existing.id,
+      );
+      return mapCustomSkill(db.get("SELECT * FROM custom_skills WHERE id = ?", existing.id));
+    }
+    const id = input.id || uid("skl");
+    db.run(
+      `INSERT INTO custom_skills
+       (id, name, description, runtime, entry_file, args_hint, tags, packages_json, created_by_job_id, use_count, fail_count, last_verified_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
+      id,
+      cleanName,
+      String(input.description || "").trim().slice(0, 400),
+      String(input.runtime || "python").trim(),
+      String(input.entryFile || "").trim(),
+      String(input.argsHint || "").trim().slice(0, 240),
+      String(input.tags || "").trim().slice(0, 200),
+      JSON.stringify(packages),
+      input.createdByJobId || null,
+      input.verified ? ts : null,
+      ts,
+      ts,
+    );
+    return mapCustomSkill(db.get("SELECT * FROM custom_skills WHERE id = ?", id));
+  }
+
+  function getCustomSkill(idOrName) {
+    const q = String(idOrName || "").trim();
+    if (!q) return null;
+    return mapCustomSkill(
+      db.get("SELECT * FROM custom_skills WHERE id = ? OR name = ?", q, q.toLowerCase()),
+    );
+  }
+
+  function listCustomSkills({ search, runtime } = {}) {
+    const clauses = [];
+    const params = [];
+    if (runtime) {
+      clauses.push("runtime = ?");
+      params.push(String(runtime).trim());
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = db
+      .all(`SELECT * FROM custom_skills ${where} ORDER BY use_count DESC, updated_at DESC`, ...params)
+      .map(mapCustomSkill);
+    const q = String(search || "").trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q) ||
+        s.tags.toLowerCase().includes(q),
+    );
+  }
+
+  function recordCustomSkillOutcome(idOrName, ok) {
+    const skill = getCustomSkill(idOrName);
+    if (!skill) return null;
+    const ts = nowIso();
+    if (ok) {
+      db.run(
+        "UPDATE custom_skills SET use_count = use_count + 1, fail_count = 0, last_verified_at = ?, updated_at = ? WHERE id = ?",
+        ts,
+        ts,
+        skill.id,
+      );
+    } else {
+      db.run(
+        "UPDATE custom_skills SET fail_count = fail_count + 1, updated_at = ? WHERE id = ?",
+        ts,
+        skill.id,
+      );
+    }
+    return getCustomSkill(skill.id);
+  }
+
+  function deleteCustomSkill(idOrName) {
+    const skill = getCustomSkill(idOrName);
+    if (!skill) return false;
+    return (db.run("DELETE FROM custom_skills WHERE id = ?", skill.id)?.changes || 0) > 0;
+  }
+
   return {
     emptyPlaybook,
     createJob,
@@ -900,6 +1022,11 @@ function createMemoryStore(db) {
     listProcedures,
     recordProcedureOutcome,
     clearProcedures,
+    saveCustomSkill,
+    getCustomSkill,
+    listCustomSkills,
+    recordCustomSkillOutcome,
+    deleteCustomSkill,
   };
 }
 

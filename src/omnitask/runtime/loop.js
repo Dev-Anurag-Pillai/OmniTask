@@ -22,7 +22,29 @@ const UTILITY_TYPES = new Set([
   "utility_exec",
 ]);
 
-const NON_CACHEABLE_ACTIONS = new Set(["done", "incident", "wait", "web_search", "utility_exec"]);
+const SKILL_TYPES = new Set([
+  "skill_list",
+  "skill_create_and_run",
+  "skill_run",
+  "skill_install_pkg",
+]);
+
+const NON_GUI_TYPES = new Set([
+  ...UTILITY_TYPES,
+  ...SKILL_TYPES,
+  "web_search",
+  "consult_reasoner",
+]);
+
+const NON_CACHEABLE_ACTIONS = new Set([
+  "done",
+  "incident",
+  "wait",
+  "web_search",
+  "utility_exec",
+  "consult_reasoner",
+  ...SKILL_TYPES,
+]);
 
 const KNOWN_ACTIONS = new Set([
   "click",
@@ -45,6 +67,11 @@ const KNOWN_ACTIONS = new Set([
   "fs_append_text",
   "fs_move",
   "utility_exec",
+  "skill_list",
+  "skill_create_and_run",
+  "skill_run",
+  "skill_install_pkg",
+  "consult_reasoner",
   "done",
   "incident",
 ]);
@@ -62,6 +89,7 @@ RELIABILITY & HUMAN EFFORT:
 - Use "press" for shortcuts (ctrl+l, ctrl+a, ctrl+c, ctrl+v, enter, esc), NEVER "type".
 - launch_app opens aliases (word, excel, powerpoint, files, browser, chrome, edge, brave, firefox, ulaa, notepad, settings, terminal), installed apps, ms-settings:, or https:// URLs directly.
 - Need unfamiliar facts or app shortcuts? Use web_search (checks local memory first, caches online answers permanently).
+- Dynamic self-built skills: For bulk file, data, PDF, spreadsheet, image, or text transformations that are slow or brittle via GUI clicks, check SELF-BUILT SKILLS (skill_list / skill_run) first — or write & run a reusable Python/Node/PowerShell script via skill_create_and_run (install missing Python packages into the isolated venv via skill_install_pkg). If a separate reasoning model is available, use consult_reasoner to draft complex code or plans.
 - Frame has faint 0-1000 x/y ruler lines (100..900). Complete ALL stages in order; mark finished IDs in "doneStages". Do NOT return "done" while stages remain.
 - Never click/type inside OmniTask's own window unless the goal is about OmniTask. Never write memory keys starting with "_".
 
@@ -74,6 +102,9 @@ Action formats (put app/window/key/typed text in "text"):
 - {"type":"drag","x":100,"y":200,"toX":500,"toY":200} | {"type":"scroll","dy":500}
 - {"type":"type","text":"hello"} | {"type":"press","text":"ctrl+l"}
 - {"type":"web_search","query":"shortcut for ..."} | {"type":"wait","ms":500}
+- {"type":"skill_list","search":""} | {"type":"skill_run","name":"...","args":[]}
+- {"type":"skill_create_and_run","name":"slug","runtime":"python","description":"...","code":"...","args":[]}
+- {"type":"skill_install_pkg","packageName":"pypdf"} | {"type":"consult_reasoner","prompt":"..."}
 - {"type":"clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec",...}
 - {"type":"done","summary":"..."} | {"type":"incident","summary":"..."}`;
 
@@ -502,6 +533,9 @@ function buildStepPrompt({
   autonomyMode,
   stageTracker,
   knowledgeBlock,
+  skillsBlock,
+  runtimesLine,
+  hasReasoner,
 }) {
   const controlsPreview = (frame.controls || [])
     .slice(0, 32)
@@ -533,14 +567,20 @@ function buildStepPrompt({
   const lastResearch = memoryEntries?._last_research
     ? String(memoryEntries._last_research).slice(0, 260)
     : "";
+  const lastReasoner = memoryEntries?._last_reasoning_note
+    ? String(memoryEntries._last_reasoning_note).slice(0, 600)
+    : "";
 
   return [
-    `${modeNote} | OS_UTILS: ${job.allowOsUtilities ? "yes" : "no"}`,
+    `${modeNote} | OS_UTILS: ${job.allowOsUtilities ? "yes" : "no"}${hasReasoner ? " | REASONER: yes" : ""}`,
     `GOAL: ${job.playbook?.goal || job.name}`,
     `USER FOLDERS: ${formatUserFoldersLine()}`,
+    runtimesLine ? `SCRIPT RUNTIMES: ${runtimesLine}` : "",
+    skillsBlock ? `SELF-BUILT SKILLS:\n${skillsBlock}` : "",
     stageSection,
     knowledgeBlock ? `KNOWLEDGE:\n${knowledgeBlock}` : "",
     lastResearch ? `RESEARCH: ${lastResearch}` : "",
+    lastReasoner ? `REASONER NOTE: ${lastReasoner}` : "",
     isOmniTaskFocused ? "SELF-WINDOW: OmniTask is focused. Use press meta / launch_app / focus_window / taskbar." : "",
     openTitles.length ? `OPEN WINDOWS: ${openTitles.join(" | ")}` : "",
     `ACTIVE: ${activeTitle}`,
@@ -560,8 +600,10 @@ function createAutonomousRuntime({
   motor,
   memory,
   researcher,
+  skillForge,
+  resolveRoleConfig,
   resolveFallbackConfig,
-  getRuntimePrefs = () => ({ allowWebResearch: true, enableFastPath: true }),
+  getRuntimePrefs = () => ({ allowWebResearch: true, enableFastPath: true, allowSelfBuiltSkills: true }),
   screenshotsDir,
   clipboard,
   allowedRoots,
@@ -598,9 +640,11 @@ function createAutonomousRuntime({
         }
         const prefs = getRuntimePrefs?.() || {};
         const query = String(action.query || action.text || "").trim();
+        const researchLlmCfg =
+          (typeof resolveRoleConfig === "function" && resolveRoleConfig("reasoning")) || llmConfig;
         const res = await researcher.researchAndRemember({
           query,
-          llmConfig,
+          llmConfig: researchLlmCfg,
           allowWeb: prefs.allowWebResearch !== false,
           signal: motor?.safety?.getSignal?.(),
         });
@@ -690,6 +734,164 @@ function createAutonomousRuntime({
       if (["clipboard_read", "clipboard_write", "fs_list", "fs_read_text", "fs_mkdir", "fs_write_text", "fs_append_text", "fs_move", "utility_exec"].includes(type)) {
         const res = await osUtils.runUtility(job, action, { autonomyMode });
         return { ok: res.ok, detail: JSON.stringify(res.result).slice(0, 400), utilityResult: res.result };
+      }
+      if (type === "skill_list") {
+        if (!skillForge?.listSkills) {
+          return { ok: false, detail: "Self-built skill engine is not configured." };
+        }
+        const skills = skillForge.listSkills({ search: action.search || action.query });
+        return {
+          ok: true,
+          detail: skills.length
+            ? `Found ${skills.length} skill(s): ${skills.map((s) => `${s.name} [${s.runtime}]`).join(", ")}`
+            : "No self-built skills saved yet.",
+          utilityResult: skills.map((s) => ({
+            name: s.name,
+            runtime: s.runtime,
+            description: s.description,
+            argsHint: s.argsHint,
+            useCount: s.useCount,
+            verified: Boolean(s.lastVerifiedAt),
+          })),
+        };
+      }
+      if (SKILL_TYPES.has(type)) {
+        if (!skillForge) {
+          return { ok: false, detail: "Self-built skill engine is not configured." };
+        }
+        const prefs = getRuntimePrefs?.() || {};
+        if (prefs.allowSelfBuiltSkills === false) {
+          return { ok: false, detail: "Dynamic self-built skills are disabled in Settings." };
+        }
+        if (autonomyMode === "autonomous" && !job.allowOsUtilities) {
+          return {
+            ok: false,
+            detail:
+              "Running self-built scripts in unattended Autonomous mode requires enabling 'Allow OS file, clipboard & script tools' in Job Details -> Playbook (or switching to Supervised mode).",
+          };
+        }
+        const signal = motor?.safety?.getSignal?.();
+        if (type === "skill_install_pkg") {
+          const res = await skillForge.installPackage({ packageName: action.packageName || action.text, signal });
+          return {
+            ok: res.ok,
+            detail: res.ok
+              ? `Installed ${res.packageName} into isolated Python venv.`
+              : `pip install ${res.packageName} failed (exit ${res.exitCode}): ${String(res.stderr || res.stdout).slice(0, 320)}`,
+            utilityResult: { ok: res.ok, exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr },
+          };
+        }
+        if (type === "skill_create_and_run") {
+          const res = await skillForge.createAndRunSkill({
+            name: action.name,
+            description: action.description,
+            runtime: action.runtime || "python",
+            code: action.code,
+            args: action.args,
+            argsHint: action.argsHint,
+            tags: action.tags,
+            packages: action.packages,
+            save: action.save !== false,
+            timeoutMs: action.timeoutMs,
+            jobId: job.id,
+            signal,
+          });
+          const outText = [res.stdout && `stdout: ${res.stdout}`, res.stderr && `stderr: ${res.stderr}`]
+            .filter(Boolean)
+            .join(" | ")
+            .slice(0, 480);
+          return {
+            ok: res.ok,
+            detail: res.ok
+              ? `Skill "${res.name}" (${res.runtime}) succeeded in ${res.durationMs}ms${res.saved ? " [saved]" : ""}. ${outText}`.trim()
+              : `Skill "${res.name}" failed (exit ${res.exitCode}${res.timedOut ? ", timed out" : ""}). ${outText}`.trim(),
+            utilityResult: {
+              ok: res.ok,
+              name: res.name,
+              saved: res.saved,
+              skillPath: res.skillPath,
+              exitCode: res.exitCode,
+              stdout: res.stdout,
+              stderr: res.stderr,
+              durationMs: res.durationMs,
+            },
+          };
+        }
+        if (type === "skill_run") {
+          const res = await skillForge.runSavedSkill({
+            name: action.name || action.text,
+            args: action.args,
+            timeoutMs: action.timeoutMs,
+            signal,
+          });
+          const outText = [res.stdout && `stdout: ${res.stdout}`, res.stderr && `stderr: ${res.stderr}`]
+            .filter(Boolean)
+            .join(" | ")
+            .slice(0, 480);
+          return {
+            ok: res.ok,
+            detail: res.ok
+              ? `Skill "${res.name}" ran in ${res.durationMs}ms. ${outText}`.trim()
+              : `Skill "${res.name}" failed (exit ${res.exitCode}). ${outText}`.trim(),
+            utilityResult: {
+              ok: res.ok,
+              name: res.name,
+              exitCode: res.exitCode,
+              stdout: res.stdout,
+              stderr: res.stderr,
+              durationMs: res.durationMs,
+            },
+          };
+        }
+      }
+      if (type === "consult_reasoner") {
+        const reasonerCfg =
+          typeof resolveRoleConfig === "function" ? resolveRoleConfig("reasoning") : null;
+        if (!reasonerCfg?.protocol || !reasonerCfg?.model) {
+          return {
+            ok: false,
+            detail: "No dedicated Reasoning model is configured in Settings -> Model profiles & task routing.",
+          };
+        }
+        const promptText = String(action.prompt || action.text || "").trim();
+        if (!promptText) {
+          return { ok: false, detail: "consult_reasoner requires a non-empty prompt." };
+        }
+        const isLocal = ["ollama", "lmstudio", "local_gguf"].includes(reasonerCfg.protocol);
+        const res = await motor.llm.complete({
+          ...reasonerCfg,
+          maxTokens: 2048,
+          timeoutMs: isLocal ? 90_000 : 40_000,
+          signal: motor?.safety?.getSignal?.(),
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are OmniTask's Reasoning & Coding Specialist. Produce concise, correct, executable plans or complete scripts (Python / Node.js / PowerShell) ready to run with command-line args. Never include placeholders.",
+            },
+            {
+              role: "user",
+              content: [
+                `Job goal: ${job.playbook?.goal || job.name}`,
+                action.context ? `Context:\n${String(action.context).slice(0, 3000)}` : "",
+                `Task:\n${promptText}`,
+              ]
+                .filter(Boolean)
+                .join("\n\n"),
+            },
+          ],
+        });
+        const reply = String(res?.text || "").trim();
+        if (runId && memory?.memorySet) {
+          memory.memorySet(runId, job.id, "_last_reasoning_note", reply.slice(0, 2000));
+        }
+        return {
+          ok: Boolean(reply),
+          detail: reply
+            ? `Reasoning model (${reasonerCfg.model}) responded (${reply.length} chars).`
+            : "Reasoning model returned an empty response.",
+          utilityResult: { model: reasonerCfg.model, text: reply.slice(0, 12_000) },
+        };
       }
 
       return { ok: false, detail: `Unsupported action type: ${type || "unknown"} (window: ${frame?.activeWindow?.title || "unknown"}).` };
@@ -870,9 +1072,21 @@ function createAutonomousRuntime({
     onEvent({ type: "run_started", run, job });
 
     try {
-      let activeLlmConfig = llmConfig;
-      let triedBackup = false;
       const requestedExecutionMode = executionModeOverride || job.executionMode || "standard";
+      let activeLlmConfig =
+        llmConfig ||
+        (typeof resolveRoleConfig === "function"
+          ? resolveRoleConfig(requestedExecutionMode === "live" ? "live" : "standard")
+          : llmConfig);
+      if (
+        requestedExecutionMode === "live" &&
+        activeLlmConfig?.protocol !== "live_websocket" &&
+        typeof resolveRoleConfig === "function"
+      ) {
+        const liveCfg = resolveRoleConfig("live");
+        if (liveCfg?.protocol === "live_websocket") activeLlmConfig = liveCfg;
+      }
+      let triedBackup = false;
       const wantsLiveStream =
         requestedExecutionMode === "live" || activeLlmConfig?.protocol === "live_websocket";
 
@@ -882,7 +1096,7 @@ function createAutonomousRuntime({
         (autonomyMode === "supervised" || autonomyMode === "autonomous")
       ) {
         throw Error(
-          "Live Stream mode requires selecting 'Cloud API — Real-Time Live Stream (WebSocket)' in Settings (or switching this job to Standard mode).",
+          "Live Stream mode requires assigning a 'Cloud API — Real-Time Live Stream (WebSocket)' profile to Live screen streaming in Settings (or switching this job to Standard mode).",
         );
       }
 
@@ -898,6 +1112,8 @@ function createAutonomousRuntime({
           liveRes = await runDedicatedLiveStreamJob({
             motor,
             memory,
+            skillForge,
+            resolveRoleConfig,
             screenshotsDir,
             job,
             run,
@@ -1227,6 +1443,19 @@ function createAutonomousRuntime({
             { limit: 3, recordUse: stepIndex === 0 },
           );
           const knowledgeBlock = formatKnowledgeForPrompt(knowledgeHits, { maxChars: 650 });
+          const skillsBlock = skillForge?.formatSkillsForPrompt ? skillForge.formatSkillsForPrompt(8) : "";
+          const runtimes = skillForge?.detectRuntimes ? await skillForge.detectRuntimes().catch(() => null) : null;
+          const runtimesLine = runtimes && skillForge?.formatRuntimesLine ? skillForge.formatRuntimesLine(runtimes) : "";
+          const reasonerCfg = typeof resolveRoleConfig === "function" ? resolveRoleConfig("reasoning") : null;
+          const hasReasoner = Boolean(
+            reasonerCfg?.protocol &&
+              reasonerCfg?.model &&
+              !(
+                reasonerCfg.protocol === activeLlmConfig?.protocol &&
+                reasonerCfg.baseUrl === activeLlmConfig?.baseUrl &&
+                reasonerCfg.model === activeLlmConfig?.model
+              ),
+          );
           const userContent = [
             {
               type: "text",
@@ -1240,6 +1469,9 @@ function createAutonomousRuntime({
                 autonomyMode,
                 stageTracker,
                 knowledgeBlock,
+                skillsBlock,
+                runtimesLine,
+                hasReasoner,
               }),
             },
           ];
@@ -1724,10 +1956,22 @@ function createAutonomousRuntime({
 
             const batchAct = nonTerminalActions[bi];
             if (requiresConfirmation(autonomyMode, batchAct, decisionReason)) {
+              const detailLines = [decisionReason || ""];
+              if (batchAct.type === "skill_create_and_run") {
+                detailLines.push(`Runtime: ${batchAct.runtime || "python"}`);
+                if (Array.isArray(batchAct.args) && batchAct.args.length) {
+                  detailLines.push(`Args: ${batchAct.args.join(" ")}`);
+                }
+                detailLines.push(`Code preview:\n${String(batchAct.code || "").slice(0, 700)}`);
+              } else if (batchAct.type === "skill_run") {
+                detailLines.push(`Skill: ${batchAct.name} ${(batchAct.args || []).join(" ")}`.trim());
+              } else if (batchAct.type === "skill_install_pkg") {
+                detailLines.push(`Install Python package into isolated .venv: ${batchAct.packageName}`);
+              }
               const approved = await motor.safety.requestConfirmation({
-                kind: batchAct.type === "utility_exec" ? "utility" : "custom",
-                title: `Approve ${batchAct.type}: ${batchAct.targetLabel || batchAct.text || batchAct.to || batchAct.path || ""}`.trim(),
-                details: decisionReason,
+                kind: batchAct.type === "utility_exec" || SKILL_TYPES.has(batchAct.type) ? "utility" : "custom",
+                title: `Approve ${batchAct.type}: ${batchAct.name || batchAct.packageName || batchAct.targetLabel || batchAct.text || batchAct.to || batchAct.path || ""}`.trim(),
+                details: detailLines.filter(Boolean).join("\n"),
                 previewImage: beforeFrame.image,
                 riskLevel: "high",
                 signal: motor.safety.getSignal(),
@@ -1760,7 +2004,7 @@ function createAutonomousRuntime({
             if (!lastExecRes.ok) break;
 
             const hasMore = bi + 1 < nonTerminalActions.length;
-            if (hasMore && !UTILITY_TYPES.has(batchAct.type)) {
+            if (hasMore && !NON_GUI_TYPES.has(batchAct.type)) {
               if (batchAct.type === "launch_app" || batchAct.type === "focus_window") {
                 recordTrace(`Batch paused after ${batchAct.type}`, "Re-observing newly focused window");
                 break;
@@ -1803,7 +2047,7 @@ function createAutonomousRuntime({
             }
           }
 
-          const guiActions = executedActions.filter((a) => !UTILITY_TYPES.has(a.type) && a.type !== "web_search");
+          const guiActions = executedActions.filter((a) => !NON_GUI_TYPES.has(a.type));
           const allUtilities = executedActions.length > 0 && guiActions.length === 0;
           // Store ONLY actions that actually executed so RECENT history never misleads the model.
           recordedAction =

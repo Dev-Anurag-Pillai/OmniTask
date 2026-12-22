@@ -16,22 +16,25 @@ const UTILITY_TYPES = new Set([
   "utility_exec",
 ]);
 
-const GUI_TOOL_NAMES = new Set([
-  "click",
-  "double_click",
-  "right_click",
-  "type",
-  "hotkey",
-  "scroll",
-  "focus_window",
-  "launch_app",
-  "desktop_action",
+const SKILL_TOOL_NAMES = new Set([
+  "skill_list",
+  "skill_create_and_run",
+  "skill_run",
+  "skill_install_pkg",
+]);
+
+const NON_GUI_TOOL_TYPES = new Set([
+  ...UTILITY_TYPES,
+  ...SKILL_TOOL_NAMES,
+  "web_search",
+  "consult_reasoner",
 ]);
 
 const LIVE_LOOP_SYSTEM_PROMPT = `You are OmniTask's real-time autonomous desktop AI watching a live screen stream.
 Work smoothly like a careful human sitting at this PC:
 - Look closely at the continuous live frames and UI control labels before acting.
 - NEVER invent facts from memory when asked to search, read, or extract from the screen/web/files. Scroll down, expand "Show more"/"Read more", click articles, use zoom_region for small text, save verified facts incrementally with memory_set, and only write output once gathered.
+- For bulk file, data, PDF, spreadsheet, image, or text transformations that are slow/error-prone via GUI clicks, check SELF-BUILT SKILLS first (skill_list / skill_run) or write a reusable Python/Node/PowerShell script with skill_create_and_run (use skill_install_pkg if a Python package is missing). When a dedicated reasoning model is available, call consult_reasoner to draft complex scripts or plans.
 - Check open windows before launching anything; use focus_window instead of opening duplicates.
 - Call hotkey for shortcuts (ctrl+l, ctrl+a, ctrl+c, ctrl+v, enter, esc), NEVER type.
 - Respect mid-session live voice coaching or text updates immediately.
@@ -77,7 +80,7 @@ function formatRulesBlock(rules) {
   return unique.slice(0, 20).map((r, i) => `${i + 1}. WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)";
 }
 
-function buildLiveLoopTools(job) {
+function buildLiveLoopTools(job, { hasSkillForge = false, hasReasoner = false } = {}) {
   const tools = [
     {
       name: "click",
@@ -224,6 +227,80 @@ function buildLiveLoopTools(job) {
     },
   ];
 
+  if (hasSkillForge) {
+    tools.push(
+      {
+        name: "skill_list",
+        description: "List OmniTask's saved self-built scripts/skills so you can reuse existing working tools instead of rewriting them.",
+        parameters: {
+          type: "object",
+          properties: {
+            search: { type: "string" },
+          },
+        },
+      },
+      {
+        name: "skill_create_and_run",
+        description: "Write a reusable script (python, node, or powershell) inside OmniTask's skills folder and execute it safely without a shell. Saves automatically when verified.",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Short slug name, e.g. split_merge_pdf" },
+            runtime: { type: "string", enum: ["python", "node", "powershell"] },
+            description: { type: "string" },
+            code: { type: "string" },
+            args: { type: "array", items: { type: "string" } },
+            argsHint: { type: "string" },
+            tags: { type: "string" },
+            save: { type: "boolean" },
+            reasoning: { type: "string" },
+          },
+          required: ["name", "runtime", "code"],
+        },
+      },
+      {
+        name: "skill_run",
+        description: "Run a previously saved self-built skill by name with arguments.",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            args: { type: "array", items: { type: "string" } },
+            reasoning: { type: "string" },
+          },
+          required: ["name"],
+        },
+      },
+      {
+        name: "skill_install_pkg",
+        description: "Install a Python package (e.g. pypdf, openpyxl, pillow) into OmniTask's isolated skills .venv environment.",
+        parameters: {
+          type: "object",
+          properties: {
+            packageName: { type: "string" },
+            reasoning: { type: "string" },
+          },
+          required: ["packageName"],
+        },
+      },
+    );
+  }
+
+  if (hasReasoner) {
+    tools.push({
+      name: "consult_reasoner",
+      description: "Delegate complex planning, debugging, or writing Python/Node/PowerShell script code to the user's configured Reasoning model.",
+      parameters: {
+        type: "object",
+        properties: {
+          prompt: { type: "string" },
+          context: { type: "string" },
+        },
+        required: ["prompt"],
+      },
+    });
+  }
+
   if (job.allowOsUtilities) {
     tools.push({
       name: "os_utility",
@@ -247,12 +324,23 @@ function buildLiveLoopTools(job) {
   return tools;
 }
 
-function buildLiveSetupInstruction({ job, rules, stageTracker, knowledgeBlock }) {
+function buildLiveSetupInstruction({
+  job,
+  rules,
+  stageTracker,
+  knowledgeBlock,
+  skillsBlock,
+  runtimesLine,
+  hasReasoner,
+}) {
   return [
     LIVE_LOOP_SYSTEM_PROMPT,
     `JOB NAME: ${job.name}`,
     `JOB GOAL: ${job.playbook?.goal || job.name}`,
     `USER FOLDERS (never guess C:\\Users\\Public\\Desktop): ${formatUserFoldersLine()}`,
+    runtimesLine ? `SCRIPT RUNTIMES: ${runtimesLine}` : "",
+    skillsBlock ? `SELF-BUILT SKILLS (reuse via skill_run before writing new scripts):\n${skillsBlock}` : "",
+    hasReasoner ? "REASONING MODEL: Available via consult_reasoner tool for complex planning or code generation." : "",
     stageTracker?.hasStages()
       ? `STAGES (mark every stage complete before calling mark_complete with finish=true):\n${stageTracker.formatChecklist()}`
       : "",
@@ -314,12 +402,17 @@ function mapToolCallToAction(callName, rawArgs = {}) {
   if (callName === "desktop_action" || callName === "os_utility") {
     return { ...args };
   }
+  if (SKILL_TOOL_NAMES.has(callName) || callName === "consult_reasoner") {
+    return { type: callName, ...args };
+  }
   return null;
 }
 
 async function runLiveStreamJob({
   motor,
   memory,
+  skillForge,
+  resolveRoleConfig,
   screenshotsDir,
   job,
   run,
@@ -613,13 +706,28 @@ async function runLiveStreamJob({
         return;
       }
 
-      const isUtility = UTILITY_TYPES.has(mappedAction.type);
+      const isUtility = NON_GUI_TOOL_TYPES.has(mappedAction.type);
       if (requiresConfirmation(autonomyMode, mappedAction, mappedAction.reasoning || "")) {
         const beforeImg = motor.liveScreen?.latestFrame?.()?.image || "";
+        const detailLines = [mappedAction.reasoning || ""];
+        if (mappedAction.type === "skill_create_and_run") {
+          detailLines.push(`Runtime: ${mappedAction.runtime || "python"}`);
+          if (Array.isArray(mappedAction.args) && mappedAction.args.length) {
+            detailLines.push(`Args: ${mappedAction.args.join(" ")}`);
+          }
+          detailLines.push(`Code preview:\n${String(mappedAction.code || "").slice(0, 700)}`);
+        } else if (mappedAction.type === "skill_run") {
+          detailLines.push(`Skill: ${mappedAction.name} ${(mappedAction.args || []).join(" ")}`.trim());
+        } else if (mappedAction.type === "skill_install_pkg") {
+          detailLines.push(`Install Python package into isolated .venv: ${mappedAction.packageName}`);
+        }
         const approved = await motor.safety.requestConfirmation({
-          kind: mappedAction.type === "utility_exec" ? "utility" : "custom",
-          title: `Approve ${mappedAction.type}: ${mappedAction.targetLabel || mappedAction.text || mappedAction.to || mappedAction.path || ""}`.trim(),
-          details: mappedAction.reasoning || "",
+          kind:
+            mappedAction.type === "utility_exec" || SKILL_TOOL_NAMES.has(mappedAction.type)
+              ? "utility"
+              : "custom",
+          title: `Approve ${mappedAction.type}: ${mappedAction.name || mappedAction.packageName || mappedAction.targetLabel || mappedAction.text || mappedAction.to || mappedAction.path || ""}`.trim(),
+          details: detailLines.filter(Boolean).join("\n"),
           previewImage: beforeImg,
           riskLevel: "high",
           signal: motor.safety.getSignal(),
@@ -746,12 +854,28 @@ async function runLiveStreamJob({
       searchKnowledge(memory, `${job.name} ${job.playbook?.goal || ""}`, { limit: 3 }),
       { maxChars: 650 },
     );
+    const reasoningCfg = typeof resolveRoleConfig === "function" ? resolveRoleConfig("reasoning") : null;
+    const hasReasoner = Boolean(
+      reasoningCfg?.protocol &&
+        reasoningCfg?.model &&
+        !(
+          reasoningCfg.protocol === llmConfig.protocol &&
+          reasoningCfg.baseUrl === llmConfig.baseUrl &&
+          reasoningCfg.model === llmConfig.model
+        ),
+    );
+    const runtimes = skillForge?.detectRuntimes ? await skillForge.detectRuntimes().catch(() => null) : null;
+    const runtimesLine = runtimes && skillForge?.formatRuntimesLine ? skillForge.formatRuntimesLine(runtimes) : "";
+    const skillsBlock = skillForge?.formatSkillsForPrompt ? skillForge.formatSkillsForPrompt(10) : "";
 
     const setupInstruction = buildLiveSetupInstruction({
       job,
       rules,
       stageTracker,
       knowledgeBlock,
+      skillsBlock,
+      runtimesLine,
+      hasReasoner,
     });
 
     recordTrace("Connecting live WebSocket", `${llmConfig.protocol} / ${llmConfig.model}`);
@@ -760,7 +884,10 @@ async function runLiveStreamJob({
       ...llmConfig,
       wsUrl: llmConfig.baseUrl,
       systemInstruction: setupInstruction,
-      tools: buildLiveLoopTools(job),
+      tools: buildLiveLoopTools(job, {
+        hasSkillForge: Boolean(skillForge),
+        hasReasoner,
+      }),
       signal: motor.safety.getSignal(),
       onText: (chunk) => {
         lastActivityAt = Date.now();

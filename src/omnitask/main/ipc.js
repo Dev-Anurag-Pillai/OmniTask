@@ -5,15 +5,19 @@ const { exportJobBundle, importJobBundle, exportJobMarkdown } = require("../brai
 
 function registerIpcHandlers({
   app,
+  shell,
   motor,
   memory,
   researcher,
+  skillForge,
   compiler,
   coaching,
   runtime,
   scheduler,
   recorder,
   secrets,
+  profileManager,
+  resolveRoleConfig,
   getLlmConfig,
   toggleOmniBar,
   focusStudio,
@@ -40,6 +44,11 @@ function registerIpcHandlers({
       message: "Using built-in microphone dictation fallback.",
     }));
     const llmCfg = getLlmConfig({ redactKey: true });
+    const routing = profileManager?.getRoutingSummary?.() || {
+      profiles: [],
+      roles: { standard: "", live: "", reasoning: "", fallback: "" },
+      roleMeta: [],
+    };
     return {
       version: app.getVersion(),
       platform: process.platform,
@@ -51,6 +60,10 @@ function registerIpcHandlers({
       recording: recorder.isRecording(),
       protocols: listProtocols(),
       llmConfig: llmCfg,
+      llmProfiles: routing.profiles,
+      llmRoles: routing.roles,
+      roleMeta: routing.roleMeta,
+      skillsDir: skillForge?.skillsDir || "",
       audioStatus,
       settings: {
         theme: memory.getSetting("theme", "dark"),
@@ -65,6 +78,7 @@ function registerIpcHandlers({
         allowWebResearch: memory.getSetting("allowWebResearch", true),
         enableFastPath: memory.getSetting("enableFastPath", true),
         allowAutoFallback: memory.getSetting("allowAutoFallback", true),
+        allowSelfBuiltSkills: memory.getSetting("allowSelfBuiltSkills", true),
         interactionPrefs: normalizeInteractionPrefs(
           memory.getSetting("interactionPrefs", DEFAULT_INTERACTION_PREFS),
         ),
@@ -136,12 +150,13 @@ function registerIpcHandlers({
     return importJobBundle(memory, raw);
   });
 
-  // Conversational Teaching & Coaching
+  // Conversational Teaching & Coaching (routes to `reasoning` profile when configured)
   handle("omnitask:teach:send", async ({ jobId, instruction }) => {
+    const llmCfg = resolveRoleConfig ? resolveRoleConfig("reasoning") : getLlmConfig();
     return compiler.compileTurn({
       jobId,
       instruction,
-      llmConfig: getLlmConfig(),
+      llmConfig: llmCfg,
     });
   });
 
@@ -196,7 +211,10 @@ function registerIpcHandlers({
   // Watch & Learn Recorder
   handle("omnitask:recorder:start", ({ jobId }) => recorder.start(jobId));
   handle("omnitask:recorder:narrate", ({ text }) => recorder.appendNarration(text));
-  handle("omnitask:recorder:stop", () => recorder.stopAndCompile({ llmConfig: getLlmConfig() }));
+  handle("omnitask:recorder:stop", () => {
+    const llmCfg = resolveRoleConfig ? resolveRoleConfig("reasoning") : getLlmConfig();
+    return recorder.stopAndCompile({ llmConfig: llmCfg });
+  });
   handle("omnitask:recorder:cancel", () => recorder.cancel());
 
   // Workday Scheduler & Arbiter
@@ -211,7 +229,7 @@ function registerIpcHandlers({
   });
   handle("omnitask:scheduler:cancel-queued", ({ itemId }) => scheduler.arbiter.cancelQueued(itemId));
 
-  // Settings & LLM Config
+  // Settings, Model Profiles & Per-Task Role Routing
   handle("omnitask:settings:save", ({ key, value }) => {
     const stored = key === "interactionPrefs" ? normalizeInteractionPrefs(value) : value;
     memory.setSetting(key, stored);
@@ -221,6 +239,9 @@ function registerIpcHandlers({
   });
 
   handle("omnitask:llm:save", ({ protocol, baseUrl, model, apiKey, clearApiKey }) => {
+    if (profileManager) {
+      return profileManager.saveLegacyConfig({ protocol, baseUrl, model, apiKey, clearApiKey });
+    }
     memory.setSetting("llmConfig", {
       protocol,
       baseUrl: String(baseUrl || "").trim(),
@@ -233,13 +254,39 @@ function registerIpcHandlers({
     return getLlmConfig({ redactKey: true });
   });
 
-  handle("omnitask:llm:test", async ({ protocol, baseUrl, model, apiKey }) => {
-    const key = apiKey?.trim() || secrets.getSecret(`llm:${protocol}`);
+  handle("omnitask:llm:profiles:list", () => {
+    return profileManager?.getRoutingSummary?.() || { profiles: [], roles: {}, roleMeta: [] };
+  });
+
+  handle("omnitask:llm:profiles:save", (input) => {
+    if (!profileManager) throw Error("Profile manager is unavailable.");
+    const saved = profileManager.saveProfile(input);
+    return { saved, ...profileManager.getRoutingSummary() };
+  });
+
+  handle("omnitask:llm:profiles:delete", ({ profileId }) => {
+    if (!profileManager) throw Error("Profile manager is unavailable.");
+    const deleted = profileManager.deleteProfile(profileId);
+    return { deleted, ...profileManager.getRoutingSummary() };
+  });
+
+  handle("omnitask:llm:roles:save", ({ roles }) => {
+    if (!profileManager) throw Error("Profile manager is unavailable.");
+    profileManager.setRoles(roles || {});
+    return profileManager.getRoutingSummary();
+  });
+
+  handle("omnitask:llm:test", async ({ profileId, protocol, baseUrl, model, apiKey }) => {
+    const key = profileManager
+      ? profileManager.getSecretForTest({ profileId, protocol, apiKey })
+      : apiKey?.trim() || secrets.getSecret(`llm:${protocol}`);
     return motor.llm.testConnection({ protocol, baseUrl, model, apiKey: key });
   });
 
-  handle("omnitask:llm:models", async ({ protocol, baseUrl, apiKey }) => {
-    const key = apiKey?.trim() || secrets.getSecret(`llm:${protocol}`);
+  handle("omnitask:llm:models", async ({ profileId, protocol, baseUrl, apiKey }) => {
+    const key = profileManager
+      ? profileManager.getSecretForTest({ profileId, protocol, apiKey })
+      : apiKey?.trim() || secrets.getSecret(`llm:${protocol}`);
     return motor.llm.listModels({ protocol, baseUrl, apiKey: key });
   });
 
@@ -272,12 +319,38 @@ function registerIpcHandlers({
     if (!researcher?.researchAndRemember) {
       throw Error("Online research is not available.");
     }
+    const llmCfg = resolveRoleConfig ? resolveRoleConfig("reasoning") : getLlmConfig();
     return researcher.researchAndRemember({
       query,
-      llmConfig: getLlmConfig(),
+      llmConfig: llmCfg,
       allowWeb: true,
       forceRefresh: !!forceRefresh,
     });
+  });
+
+  // Autonomous Self-Built Skills Registry
+  handle("omnitask:skills:list", ({ search, runtime: rt } = {}) =>
+    skillForge?.listSkills ? skillForge.listSkills({ search, runtime: rt }) : [],
+  );
+  handle("omnitask:skills:delete", ({ idOrName }) =>
+    skillForge?.deleteSkill ? skillForge.deleteSkill(idOrName) : false,
+  );
+  handle("omnitask:skills:runtimes", async () => {
+    if (!skillForge?.detectRuntimes) return { skillsDir: "", runtimes: null };
+    const rt = await skillForge.detectRuntimes({ force: true });
+    return {
+      skillsDir: skillForge.skillsDir,
+      python: rt.python ? { version: rt.python.version, venv: rt.python.venv } : null,
+      node: rt.node ? { version: rt.node.version } : null,
+      powershell: rt.powershell ? { version: rt.powershell.version } : null,
+    };
+  });
+  handle("omnitask:skills:open-folder", async () => {
+    if (!skillForge?.skillsDir || !shell?.openPath) return false;
+    require("node:fs").mkdirSync(skillForge.skillsDir, { recursive: true });
+    const err = await shell.openPath(skillForge.skillsDir);
+    if (err) throw Error(err);
+    return true;
   });
 
   // Verified fast-path procedure cache

@@ -7,6 +7,7 @@ function createWorkdayScheduler({
   runtime,
   motor,
   getLlmConfig = () => ({}),
+  resolveRoleConfig,
   tickMs = 15_000,
   onUpdate = () => {},
 } = {}) {
@@ -16,11 +17,17 @@ function createWorkdayScheduler({
 
   const arbiter = createResourceArbiter({
     executor: async (item) => {
+      const job = memory.getJob(item.jobId);
+      const execMode = job?.executionMode || "standard";
+      const llmConfig =
+        typeof resolveRoleConfig === "function"
+          ? resolveRoleConfig(execMode === "live" ? "live" : "standard")
+          : getLlmConfig();
       const result = await runtime.runJob({
         jobId: item.jobId,
         triggerSource: item.triggerReason,
         autonomyModeOverride: item.autonomyModeOverride,
-        llmConfig: getLlmConfig(),
+        llmConfig,
         abortSignal: item.abortSignal,
         seedMemory: item.payload && Object.keys(item.payload).length ? { trigger_payload: item.payload } : undefined,
       });

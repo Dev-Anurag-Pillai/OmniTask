@@ -5,8 +5,8 @@ const SENSITIVE_HINT_RE =
 
 function classifyRisk(action = {}, reasoning = "") {
   const type = String(action.type || action.action || "");
-  if (["utility_exec", "fs_move", "fs_write_text", "fs_append_text"].includes(type)) return "high";
-  if (["memory_set", "memory_append", "memory_delete", "memory_get", "clipboard_read", "fs_list", "fs_read_text"].includes(type)) {
+  if (["utility_exec", "fs_move", "fs_write_text", "fs_append_text", "skill_create_and_run", "skill_run", "skill_install_pkg"].includes(type)) return "high";
+  if (["memory_set", "memory_append", "memory_delete", "memory_get", "clipboard_read", "fs_list", "fs_read_text", "skill_list", "consult_reasoner", "web_search"].includes(type)) {
     return "none";
   }
   if (type === "wait" || type === "done" || type === "incident") return "none";

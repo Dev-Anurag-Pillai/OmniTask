@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node scripts/start.js",
     "cli": "node bin/omnitask-cli.js",
-    "test": "node --test test/motor.test.js test/brain.test.js test/runtime.test.js test/live-stream.test.js test/scheduler.test.js test/recorder.test.js",
+    "test": "node --test test/motor.test.js test/brain.test.js test/runtime.test.js test/live-stream.test.js test/scheduler.test.js test/recorder.test.js test/profiles-skills.test.js",
     "test:all": "node --test",
     "build:ui": "vite build --config src/omnitask/ui/vite.config.mts",
     "typecheck:ui": "tsc --noEmit -p src/omnitask/ui/tsconfig.json",

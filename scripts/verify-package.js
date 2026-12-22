@@ -55,6 +55,7 @@ function verifyResources(root, electronPlatformName, cpu, projectDir) {
   for (const file of [
     "/src/omnitask/main/bootstrap.js",
     "/src/omnitask/main/ipc.js",
+    "/src/omnitask/main/llm-profiles.js",
     "/src/omnitask/main/preload-studio.js",
     "/src/omnitask/main/preload-capture.js",
     "/src/omnitask/motor/index.js",
@@ -67,6 +68,7 @@ function verifyResources(root, electronPlatformName, cpu, projectDir) {
     "/src/omnitask/scheduler/scheduler.js",
     "/src/omnitask/runtime/loop.js",
     "/src/omnitask/runtime/live-loop.js",
+    "/src/omnitask/runtime/skill-forge.js",
     "/src/omnitask/runtime/stage-tracker.js",
     "/src/omnitask/recorder/recorder.js",
     "/app/capture.html",

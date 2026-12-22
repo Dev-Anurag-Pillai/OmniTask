@@ -159,6 +159,52 @@ export interface LLMConfigView {
   hasApiKey: boolean;
 }
 
+export interface LLMProfile {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+}
+
+export interface LLMRoles {
+  standard: string;
+  live: string;
+  reasoning: string;
+  fallback: string;
+}
+
+export interface RoleMeta {
+  id: keyof LLMRoles;
+  label: string;
+  description: string;
+}
+
+export interface CustomSkillRecord {
+  id: string;
+  name: string;
+  description: string;
+  runtime: "python" | "node" | "powershell" | string;
+  entryFile: string;
+  argsHint: string;
+  tags: string;
+  packages: string[];
+  createdByJobId: string | null;
+  useCount: number;
+  failCount: number;
+  lastVerifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillRuntimesInfo {
+  skillsDir: string;
+  python: { version: string; venv: boolean } | null;
+  node: { version: string } | null;
+  powershell: { version: string } | null;
+}
+
 export interface AudioStatus {
   available: boolean;
   mode: "local-whisper" | "windows-offline-speech" | "web-speech-fallback";
@@ -222,6 +268,10 @@ export interface BootstrapPayload {
   recording: boolean;
   protocols: ProtocolDescriptor[];
   llmConfig: LLMConfigView;
+  llmProfiles: LLMProfile[];
+  llmRoles: LLMRoles;
+  roleMeta: RoleMeta[];
+  skillsDir: string;
   audioStatus: AudioStatus;
   settings: {
     theme: "dark" | "light";
@@ -236,6 +286,7 @@ export interface BootstrapPayload {
     allowWebResearch: boolean;
     enableFastPath: boolean;
     allowAutoFallback: boolean;
+    allowSelfBuiltSkills: boolean;
     interactionPrefs: InteractionPrefs;
   };
 }

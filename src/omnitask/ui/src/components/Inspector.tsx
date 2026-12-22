@@ -231,7 +231,7 @@ export function Inspector({
 
             <div className="row-between">
               <label className="switch-row small muted" style={{ flex: 1 }}>
-                <span>Allow OS file/clipboard tools</span>
+                <span>Allow OS file, clipboard &amp; script tools</span>
                 <input
                   type="checkbox"
                   checked={detail.job.allowOsUtilities}

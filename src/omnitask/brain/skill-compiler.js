@@ -214,7 +214,7 @@ Return ONLY valid JSON matching this exact shape:
   "assistantReply": "Concise confirmation of what was learned or updated"
 }`;
 
-function createSkillCompiler({ llm, memory, resolveFallbackConfig } = {}) {
+function createSkillCompiler({ llm, memory, skillForge, resolveFallbackConfig } = {}) {
   async function compileTurn({ jobId, instruction, llmConfig } = {}) {
     const job = memory.getJob(jobId);
     if (!job) throw Error(`Job not found: ${jobId}`);
@@ -260,10 +260,12 @@ function createSkillCompiler({ llm, memory, resolveFallbackConfig } = {}) {
         searchKnowledge(memory, `${job.name} ${job.playbook?.goal || ""} ${text}`, { limit: 3 }),
         { maxChars: 650 },
       );
+      const savedSkillsText = skillForge?.formatSkillsForPrompt ? skillForge.formatSkillsForPrompt(8) : "";
 
       const prompt = [
         `Current Job Name: ${job.name}`,
         `User Folders on this PC: ${formatUserFoldersLine()}`,
+        savedSkillsText ? `Existing Self-Built Skills (reusable scripts already built by OmniTask):\n${savedSkillsText}` : "",
         knownText ? `Baseline OS & Learned Knowledge (assume OmniTask already knows these):\n${knownText}` : "",
         `Current Living Skill Playbook JSON:\n${JSON.stringify(job.playbook, null, 2)}`,
         `Active Permanent Rules:\n${existingRules.map((r) => `- WHEN ${r.situation} -> DO ${r.behavior}`).join("\n") || "(none)"}`,

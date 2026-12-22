@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Moon, PanelLeftOpen, Plus, Search, Sun, Trash2 } from "lucide-react";
+import { BookOpen, FolderOpen, Moon, PanelLeftOpen, Plus, Search, Sun, Trash2 } from "lucide-react";
 import type {
   AudioStatus,
+  CustomSkillRecord,
   ExecutionMode,
   InteractionPrefs,
   KnowledgeEntry,
   LLMConfigView,
+  LLMProfile,
+  LLMRoles,
   ProtocolDescriptor,
+  RoleMeta,
+  SkillRuntimesInfo,
 } from "../types";
 import { call } from "../api";
 
@@ -50,6 +55,10 @@ interface SettingsViewProps {
   version: string;
   protocols: ProtocolDescriptor[];
   llmConfig: LLMConfigView;
+  llmProfiles: LLMProfile[];
+  llmRoles: LLMRoles;
+  roleMeta: RoleMeta[];
+  skillsDir: string;
   audioStatus: AudioStatus;
   theme: "dark" | "light";
   startAtLogin: boolean;
@@ -57,22 +66,35 @@ interface SettingsViewProps {
   allowWebResearch: boolean;
   enableFastPath: boolean;
   allowAutoFallback: boolean;
+  allowSelfBuiltSkills: boolean;
   defaultExecutionMode: ExecutionMode;
   hotkey: string;
   interactionPrefs: InteractionPrefs;
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
   onSaveLlmConfig: (cfg: LLMConfigView) => void;
+  onUpdateRouting: (profiles: LLMProfile[], roles: LLMRoles) => void;
   onSaveInteractionPrefs: (prefs: InteractionPrefs) => Promise<void>;
   onChangeTheme: (theme: "dark" | "light") => Promise<void>;
   onSaveSetting: (key: string, value: unknown) => Promise<void>;
   onShowGuide: () => void;
 }
 
+const DEFAULT_ROLE_META: RoleMeta[] = [
+  { id: "standard", label: "Standard screen actions", description: "Turn-by-turn desktop action loop." },
+  { id: "live", label: "Live screen streaming", description: "Real-time WebSocket vision & voice loop." },
+  { id: "reasoning", label: "Reasoning & skill authoring", description: "Playbook compiling, recording synthesis, research & code." },
+  { id: "fallback", label: "Backup / quota failover", description: "Used automatically on quota limits or timeouts." },
+];
+
 export function SettingsView({
   version,
   protocols,
   llmConfig,
+  llmProfiles,
+  llmRoles,
+  roleMeta,
+  skillsDir,
   audioStatus,
   theme,
   startAtLogin,
@@ -80,23 +102,36 @@ export function SettingsView({
   allowWebResearch,
   enableFastPath,
   allowAutoFallback,
+  allowSelfBuiltSkills,
   defaultExecutionMode,
   hotkey,
   interactionPrefs,
   sidebarOpen,
   onOpenSidebar,
   onSaveLlmConfig,
+  onUpdateRouting,
   onSaveInteractionPrefs,
   onChangeTheme,
   onSaveSetting,
   onShowGuide,
 }: SettingsViewProps) {
-  const [protocol, setProtocol] = useState(llmConfig.protocol || "ollama");
-  const [baseUrl, setBaseUrl] = useState(llmConfig.baseUrl || "http://127.0.0.1:11434");
-  const [model, setModel] = useState(llmConfig.model || "");
+  const initialProf = llmProfiles[0] || {
+    id: "prof_default",
+    name: llmConfig.model ? `Default · ${llmConfig.model}` : "Default endpoint",
+    protocol: llmConfig.protocol || "ollama",
+    baseUrl: llmConfig.baseUrl || "http://127.0.0.1:11434",
+    model: llmConfig.model || "",
+    hasApiKey: llmConfig.hasApiKey,
+  };
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(initialProf.id);
+  const [profileName, setProfileName] = useState(initialProf.name);
+  const [protocol, setProtocol] = useState(initialProf.protocol || "ollama");
+  const [baseUrl, setBaseUrl] = useState(initialProf.baseUrl || "http://127.0.0.1:11434");
+  const [model, setModel] = useState(initialProf.model || "");
   const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
+  const [roleStatusMsg, setRoleStatusMsg] = useState("");
   const [hotkeyDraft, setHotkeyDraft] = useState(hotkey);
   const [knowledge, setKnowledge] = useState<KnowledgeEntry[]>([]);
   const [knwQuery, setKnwQuery] = useState("");
@@ -106,6 +141,30 @@ export function SettingsView({
   const [knwTopic, setKnwTopic] = useState("");
   const [knwKeywords, setKnwKeywords] = useState("");
   const [knwContent, setKnwContent] = useState("");
+  const [customSkills, setCustomSkills] = useState<CustomSkillRecord[]>([]);
+  const [skillQuery, setSkillQuery] = useState("");
+  const [skillRuntimes, setSkillRuntimes] = useState<SkillRuntimesInfo | null>(null);
+  const [skillStatus, setSkillStatus] = useState("");
+
+  async function refreshSkills(search?: string) {
+    try {
+      const list = await call<CustomSkillRecord[]>("omnitask:skills:list", {
+        search: search !== undefined ? search : skillQuery || undefined,
+      });
+      setCustomSkills(list || []);
+    } catch {
+      // Ignore transient errors.
+    }
+  }
+
+  async function refreshRuntimes() {
+    try {
+      const info = await call<SkillRuntimesInfo>("omnitask:skills:runtimes");
+      setSkillRuntimes(info);
+    } catch {
+      // Ignore transient errors.
+    }
+  }
 
   async function refreshKnowledge(search?: string) {
     try {
@@ -120,7 +179,31 @@ export function SettingsView({
 
   useEffect(() => {
     refreshKnowledge("");
+    refreshSkills("");
+    refreshRuntimes();
   }, []);
+
+  function loadProfileIntoForm(prof: LLMProfile | null) {
+    if (!prof) {
+      setSelectedProfileId("__new__");
+      setProfileName("");
+      setProtocol("chat_completions");
+      setBaseUrl("");
+      setModel("");
+      setApiKey("");
+      setModels([]);
+      setStatusMsg("");
+      return;
+    }
+    setSelectedProfileId(prof.id);
+    setProfileName(prof.name);
+    setProtocol(prof.protocol);
+    setBaseUrl(prof.baseUrl);
+    setModel(prof.model);
+    setApiKey("");
+    setModels([]);
+    setStatusMsg("");
+  }
 
   async function runOnlineResearch() {
     const q = knwQuery.trim();
@@ -167,6 +250,8 @@ export function SettingsView({
   }
 
   const selectedProto = protocols.find((p) => p.id === protocol) || protocols[0];
+  const activeEditingProfile = llmProfiles.find((p) => p.id === selectedProfileId) || null;
+  const activeRoleMeta = roleMeta.length ? roleMeta : DEFAULT_ROLE_META;
 
   function switchProtocol(nextId: string) {
     setProtocol(nextId);
@@ -180,7 +265,13 @@ export function SettingsView({
     try {
       const res = await call<{ ok: boolean; message: string; models: string[] }>(
         "omnitask:llm:test",
-        { protocol, baseUrl, model, apiKey: apiKey || undefined },
+        {
+          profileId: selectedProfileId !== "__new__" ? selectedProfileId : undefined,
+          protocol,
+          baseUrl,
+          model,
+          apiKey: apiKey || undefined,
+        },
       );
       setModels(res.models || []);
       setStatusMsg(res.message);
@@ -190,16 +281,73 @@ export function SettingsView({
     }
   }
 
-  async function saveProvider() {
-    const saved = await call<LLMConfigView>("omnitask:llm:save", {
-      protocol,
-      baseUrl,
-      model,
-      apiKey: apiKey || undefined,
-    });
-    setApiKey("");
-    onSaveLlmConfig(saved);
-    setStatusMsg("Saved.");
+  async function saveProfile() {
+    try {
+      const res = await call<{ saved: LLMProfile; profiles: LLMProfile[]; roles: LLMRoles }>(
+        "omnitask:llm:profiles:save",
+        {
+          id: selectedProfileId !== "__new__" ? selectedProfileId : undefined,
+          name: profileName.trim() || `${selectedProto?.label || protocol}${model ? ` · ${model}` : ""}`,
+          protocol,
+          baseUrl,
+          model,
+          apiKey: apiKey || undefined,
+        },
+      );
+      setApiKey("");
+      setSelectedProfileId(res.saved.id);
+      setProfileName(res.saved.name);
+      onUpdateRouting(res.profiles, res.roles);
+      if (res.roles.standard === res.saved.id) {
+        onSaveLlmConfig({
+          protocol: res.saved.protocol,
+          baseUrl: res.saved.baseUrl,
+          model: res.saved.model,
+          hasApiKey: res.saved.hasApiKey,
+        });
+      }
+      setStatusMsg(`Saved profile "${res.saved.name}".`);
+    } catch (err) {
+      setStatusMsg((err as Error).message);
+    }
+  }
+
+  async function deleteCurrentProfile() {
+    if (!activeEditingProfile) return;
+    try {
+      const res = await call<{ deleted: boolean; profiles: LLMProfile[]; roles: LLMRoles }>(
+        "omnitask:llm:profiles:delete",
+        { profileId: activeEditingProfile.id },
+      );
+      onUpdateRouting(res.profiles, res.roles);
+      loadProfileIntoForm(res.profiles[0] || null);
+      setStatusMsg("Profile deleted.");
+    } catch (err) {
+      setStatusMsg((err as Error).message);
+    }
+  }
+
+  async function updateRole(roleId: keyof LLMRoles, profileId: string) {
+    try {
+      const res = await call<{ profiles: LLMProfile[]; roles: LLMRoles }>(
+        "omnitask:llm:roles:save",
+        { roles: { [roleId]: profileId } },
+      );
+      onUpdateRouting(res.profiles, res.roles);
+      const stdProf = res.profiles.find((p) => p.id === res.roles.standard);
+      if (stdProf) {
+        onSaveLlmConfig({
+          protocol: stdProf.protocol,
+          baseUrl: stdProf.baseUrl,
+          model: stdProf.model,
+          hasApiKey: stdProf.hasApiKey,
+        });
+      }
+      setRoleStatusMsg("Task routing updated.");
+      setTimeout(() => setRoleStatusMsg(""), 1800);
+    } catch (err) {
+      setRoleStatusMsg((err as Error).message);
+    }
   }
 
   return (
@@ -229,8 +377,41 @@ export function SettingsView({
           </div>
 
           <div className="section">
-            <div className="section-title">Model endpoint</div>
+            <div className="row-between">
+              <div className="section-title" style={{ margin: 0 }}>Model profiles &amp; task routing</div>
+              <button className="btn btn-sm" onClick={() => loadProfileIntoForm(null)}>
+                <Plus size={13} /> Add profile
+              </button>
+            </div>
+            <span className="small dim">
+              Save multiple local or cloud endpoints, then assign the best model to live streaming, reasoning/code, standard actions, and failover.
+            </span>
+
+            {llmProfiles.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {llmProfiles.map((p) => (
+                  <button
+                    key={p.id}
+                    className={`btn btn-sm ${selectedProfileId === p.id ? "btn-primary" : ""}`}
+                    onClick={() => loadProfileIntoForm(p)}
+                  >
+                    {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="grid-2">
+              <div className="field">
+                <label>Profile name</label>
+                <input
+                  className="input"
+                  type="text"
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  placeholder="e.g. Live Stream Profile / Reasoning Profile"
+                />
+              </div>
               <div className="field">
                 <label>Protocol</label>
                 <select className="input" value={protocol} onChange={(e) => switchProtocol(e.target.value)}>
@@ -239,6 +420,9 @@ export function SettingsView({
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div className="grid-2">
               <div className="field">
                 <label>Model ID</label>
                 <input
@@ -247,7 +431,7 @@ export function SettingsView({
                   list="omnitask-models"
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
-                  placeholder="Vision-capable model ID"
+                  placeholder="Vision or reasoning model ID"
                 />
                 <datalist id="omnitask-models">
                   {models.map((m) => (
@@ -255,24 +439,23 @@ export function SettingsView({
                   ))}
                 </datalist>
               </div>
+              <div className="field">
+                <label>Base URL</label>
+                <input
+                  className="input"
+                  type="url"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder={selectedProto?.defaultBaseUrl || "https://api.your-endpoint.example/v1"}
+                />
+              </div>
             </div>
-
-            <div className="field">
-              <label>Base URL</label>
-              <input
-                className="input"
-                type="url"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder={selectedProto?.defaultBaseUrl || "https://api.your-endpoint.example/v1"}
-              />
-              <span className="small dim">{selectedProto?.endpointHint}</span>
-            </div>
+            <span className="small dim">{selectedProto?.endpointHint}</span>
 
             {selectedProto?.category !== "local" && (
               <div className="field">
                 <label>
-                  API key {llmConfig.hasApiKey && llmConfig.protocol === protocol ? "(saved encrypted)" : ""}
+                  API key {activeEditingProfile?.hasApiKey ? "(saved encrypted)" : ""}
                 </label>
                 <div className="row">
                   <input
@@ -280,19 +463,24 @@ export function SettingsView({
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="Stored encrypted in OS keychain"
+                    placeholder="Stored encrypted per profile in OS keychain"
                   />
-                  {llmConfig.hasApiKey && llmConfig.protocol === protocol && (
+                  {activeEditingProfile?.hasApiKey && (
                     <button
                       className="btn btn-sm"
                       onClick={async () => {
-                        const saved = await call<LLMConfigView>("omnitask:llm:save", {
-                          protocol,
-                          baseUrl,
-                          model,
-                          clearApiKey: true,
-                        });
-                        onSaveLlmConfig(saved);
+                        const res = await call<{ saved: LLMProfile; profiles: LLMProfile[]; roles: LLMRoles }>(
+                          "omnitask:llm:profiles:save",
+                          {
+                            id: activeEditingProfile.id,
+                            name: profileName,
+                            protocol,
+                            baseUrl,
+                            model,
+                            clearApiKey: true,
+                          },
+                        );
+                        onUpdateRouting(res.profiles, res.roles);
                         setStatusMsg("Saved API key removed.");
                       }}
                     >
@@ -305,7 +493,14 @@ export function SettingsView({
 
             <div className="row">
               <button className="btn btn-sm" onClick={testAndList}>Test connection</button>
-              <button className="btn btn-primary btn-sm" onClick={saveProvider}>Save</button>
+              <button className="btn btn-primary btn-sm" onClick={saveProfile}>
+                {selectedProfileId === "__new__" ? "Save new profile" : "Save profile"}
+              </button>
+              {activeEditingProfile && llmProfiles.length > 1 && (
+                <button className="btn btn-sm" onClick={deleteCurrentProfile}>
+                  <Trash2 size={13} /> Delete
+                </button>
+              )}
               {statusMsg && <span className="small dim">{statusMsg}</span>}
             </div>
 
@@ -325,6 +520,40 @@ export function SettingsView({
                 </div>
               </div>
             )}
+
+            <div className="list-item" style={{ gap: 10, marginTop: 4 }}>
+              <div className="row-between">
+                <span className="small" style={{ fontWeight: 600 }}>Assign models by task</span>
+                {roleStatusMsg && <span className="small dim">{roleStatusMsg}</span>}
+              </div>
+              {activeRoleMeta.map((role) => (
+                <div key={role.id} className="row-between" style={{ gap: 12, flexWrap: "wrap" }}>
+                  <div style={{ flex: 1, minWidth: 180 }}>
+                    <div className="small" style={{ fontWeight: 600 }}>{role.label}</div>
+                    <div className="small dim">{role.description}</div>
+                  </div>
+                  <select
+                    className="input"
+                    style={{ width: 250 }}
+                    value={llmRoles[role.id] || ""}
+                    onChange={(e) => updateRole(role.id, e.target.value)}
+                  >
+                    {role.id !== "standard" && (
+                      <option value="">
+                        {role.id === "fallback"
+                          ? "Auto-detect local Ollama (if enabled)"
+                          : "Same as Standard screen actions"}
+                      </option>
+                    )}
+                    {llmProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model || p.protocol})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
 
             <div className="row-between" style={{ paddingTop: 6 }}>
               <div>
@@ -636,6 +865,91 @@ export function SettingsView({
                       </div>
                     </div>
                     <div className="small dim" style={{ lineHeight: 1.4 }}>{entry.content}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="section">
+            <div className="row-between">
+              <div className="section-title" style={{ margin: 0 }}>Self-built skills</div>
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  try {
+                    await call("omnitask:skills:open-folder");
+                  } catch (err) {
+                    setSkillStatus((err as Error).message);
+                  }
+                }}
+              >
+                <FolderOpen size={13} /> Open folder
+              </button>
+            </div>
+            <label className="switch-row muted">
+              <span>Allow dynamic skill authoring (Python / Node / PowerShell)</span>
+              <input
+                type="checkbox"
+                checked={allowSelfBuiltSkills}
+                onChange={(e) => onSaveSetting("allowSelfBuiltSkills", e.target.checked)}
+              />
+            </label>
+            <div className="small dim">
+              When OmniTask hits an unfamiliar file or data task, it can write, test, and save reusable scripts in{" "}
+              <span className="mono">{skillRuntimes?.skillsDir || skillsDir || "skills/"}</span> (always executed without a shell; Supervised asks before running, Autonomous requires enabling OS file, clipboard &amp; script tools on the job).
+            </div>
+            <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+              {skillRuntimes?.python && (
+                <span className="pill mono">{skillRuntimes.python.version}{skillRuntimes.python.venv ? " (venv)" : ""}</span>
+              )}
+              {skillRuntimes?.node && (
+                <span className="pill mono">Node {skillRuntimes.node.version}</span>
+              )}
+              {skillRuntimes?.powershell && (
+                <span className="pill mono">{skillRuntimes.powershell.version}</span>
+              )}
+            </div>
+            <div className="row">
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                type="text"
+                value={skillQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSkillQuery(val);
+                  refreshSkills(val);
+                }}
+                placeholder="Filter saved self-built skills…"
+              />
+            </div>
+            {skillStatus && <span className="small dim">{skillStatus}</span>}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+              {customSkills.length === 0 ? (
+                <div className="small dim">No self-built skills saved yet. OmniTask will add them automatically as it solves new tasks.</div>
+              ) : (
+                customSkills.map((sk) => (
+                  <div key={sk.id} className="list-item" style={{ gap: 4 }}>
+                    <div className="row-between">
+                      <span className="small mono" style={{ fontWeight: 600 }}>{sk.name}</span>
+                      <div className="row" style={{ gap: 6 }}>
+                        <span className="pill">{sk.runtime}</span>
+                        <span className="pill">{sk.lastVerifiedAt ? "verified" : "draft"}</span>
+                        <span className="small dim mono">{sk.useCount}×</span>
+                        <button
+                          className="icon-btn icon-btn-sm"
+                          title="Delete skill"
+                          onClick={async () => {
+                            await call("omnitask:skills:delete", { idOrName: sk.id });
+                            await refreshSkills();
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="small dim" style={{ lineHeight: 1.4 }}>{sk.description}</div>
                   </div>
                 ))
               )}

@@ -24,9 +24,11 @@ const { createResearcher } = require("../brain/researcher");
 const { createSkillCompiler } = require("../brain/skill-compiler");
 const { createCoachingEngine } = require("../brain/coaching");
 const { createAutonomousRuntime } = require("../runtime/loop");
+const { createSkillForge } = require("../runtime/skill-forge");
 const { createWorkdayScheduler } = require("../scheduler/scheduler");
 const { createWatchRecorder } = require("../recorder/recorder");
 const { createSecretStore } = require("./secrets");
+const { createProfileManager } = require("./llm-profiles");
 const { registerIpcHandlers } = require("./ipc");
 const {
   createStudioWindow,
@@ -186,8 +188,19 @@ function initApp() {
     }
   }
   const secrets = createSecretStore({ safeStorage, memory });
+  const skillsDir = path.join(userDataDir, "skills");
+  const skillForge = createSkillForge({
+    skillsDir,
+    memory,
+  });
 
+  // Legacy-compatible default getter reads the assigned `standard` profile.
+  let profileManager = null;
   const getLlmConfig = ({ redactKey = false } = {}) => {
+    if (profileManager) {
+      const cfg = profileManager.resolveRoleConfig("standard", { redactKey });
+      if (cfg) return cfg;
+    }
     const saved = memory.getSetting("llmConfig", {
       protocol: "ollama",
       baseUrl: "http://127.0.0.1:11434",
@@ -244,39 +257,25 @@ function initApp() {
     },
   });
 
-  const resolveFallbackConfig = async (_err, primaryCfg) => {
-    if (!memory.getSetting("allowAutoFallback", true)) return null;
-    if (primaryCfg?.protocol === "ollama") return null;
-    try {
-      const models = await motor.llm.listModels({
-        protocol: "ollama",
-        baseUrl: "http://127.0.0.1:11434",
-      });
-      if (!models.length) return null;
-      const preferred =
-        models.find((m) => /qwen3-vl|qwen2\.5vl|llava|gemma4|qwen3\.5/i.test(m)) || models[0];
-      return {
-        protocol: "ollama",
-        baseUrl: "http://127.0.0.1:11434",
-        model: preferred,
-      };
-    } catch {
-      return null;
-    }
-  };
+  profileManager = createProfileManager({ memory, secrets, llm: motor.llm });
+  const resolveRoleConfig = (role, opts) => profileManager.resolveRoleConfig(role, opts);
+  const resolveFallbackConfig = (err, primaryCfg) => profileManager.resolveFallbackConfig(err, primaryCfg);
 
   const researcher = createResearcher({ memory, llm: motor.llm });
-  const compiler = createSkillCompiler({ llm: motor.llm, memory, resolveFallbackConfig });
+  const compiler = createSkillCompiler({ llm: motor.llm, memory, skillForge, resolveFallbackConfig });
   const coaching = createCoachingEngine({ memory });
   let studioMinimizedForRun = false;
   const runtime = createAutonomousRuntime({
     motor,
     memory,
     researcher,
+    skillForge,
+    resolveRoleConfig,
     resolveFallbackConfig,
     getRuntimePrefs: () => ({
       allowWebResearch: memory.getSetting("allowWebResearch", true),
       enableFastPath: memory.getSetting("enableFastPath", true),
+      allowSelfBuiltSkills: memory.getSetting("allowSelfBuiltSkills", true),
     }),
     screenshotsDir: SMOKE_MODE ? null : path.join(userDataDir, "screenshots"),
     clipboard,
@@ -317,6 +316,7 @@ function initApp() {
     runtime,
     motor,
     getLlmConfig,
+    resolveRoleConfig,
     onUpdate: (status) => {
       broadcast("omnitask:scheduler", status);
       rebuildTray(memory);
@@ -326,21 +326,25 @@ function initApp() {
   const recorder = createWatchRecorder({
     motor,
     memory,
-    getLlmConfig,
+    getLlmConfig: () => resolveRoleConfig("reasoning") || getLlmConfig(),
     onStatus: (status) => broadcast("omnitask:recorder", status),
   });
 
   registerIpcHandlers({
     app,
+    shell,
     motor,
     memory,
     researcher,
+    skillForge,
     compiler,
     coaching,
     runtime,
     scheduler,
     recorder,
     secrets,
+    profileManager,
+    resolveRoleConfig,
     getLlmConfig,
     toggleOmniBar,
     focusStudio,
