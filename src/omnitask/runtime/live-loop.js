@@ -2,6 +2,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { requiresConfirmation } = require("./autonomy");
 const { logIncident } = require("./incident-log");
 const { searchKnowledge, formatKnowledgeForPrompt } = require("../brain/knowledge");
+const { formatUserFoldersLine } = require("../motor/apps");
 
 const UTILITY_TYPES = new Set([
   "clipboard_read",
@@ -251,6 +252,7 @@ function buildLiveSetupInstruction({ job, rules, stageTracker, knowledgeBlock })
     LIVE_LOOP_SYSTEM_PROMPT,
     `JOB NAME: ${job.name}`,
     `JOB GOAL: ${job.playbook?.goal || job.name}`,
+    `USER FOLDERS (never guess C:\\Users\\Public\\Desktop): ${formatUserFoldersLine()}`,
     stageTracker?.hasStages()
       ? `STAGES (mark every stage complete before calling mark_complete with finish=true):\n${stageTracker.formatChecklist()}`
       : "",
@@ -352,6 +354,8 @@ async function runLiveStreamJob({
   let lastActivityAt = Date.now();
   let motorQueue = Promise.resolve();
   let doneResolve = null;
+  let lastActionSig = "";
+  let repeatActionCount = 0;
   const cancelledIds = new Set();
   const inflightTasks = new Set();
 
@@ -628,11 +632,14 @@ async function runLiveStreamJob({
         }
       }
 
-      const beforeFrame = await motor.captureScreen({ includeControls: false }).catch(() => ({
-        image: "",
-        activeWindow: { title: "" },
-        controls: [],
-      }));
+      const beforeFrame = await motor
+        .captureScreen({ includeControls: false, includeOpenWindows: true })
+        .catch(() => ({
+          image: "",
+          activeWindow: { title: "" },
+          openWindows: [],
+          controls: [],
+        }));
       await motor.liveScreen?.markBaseline?.();
       recordTrace(`Live · ${mappedAction.type}`, mappedAction.reasoning || mappedAction.targetLabel || mappedAction.text || "");
       const execRes = await executeAction(job, mappedAction, autonomyMode, beforeFrame, {
@@ -649,6 +656,25 @@ async function runLiveStreamJob({
         frameUpdated = await sampleAndStreamFrame({ forceImmediate: true, includeControls: true });
       }
 
+      // Anti-loop guard for live streaming: warn model immediately when repeating the same call.
+      const actSig = `${mappedAction.type}|${String(mappedAction.text || "").trim().toLowerCase()}|${mappedAction.x ?? ""}|${mappedAction.y ?? ""}`;
+      if (actSig === lastActionSig) repeatActionCount++;
+      else {
+        lastActionSig = actSig;
+        repeatActionCount = 0;
+      }
+      const isScrollRepeat = mappedAction.type === "scroll";
+      let loopWarning = "";
+      if (repeatActionCount >= (isScrollRepeat ? 4 : 1)) {
+        loopWarning = `LOOP WARNING: You ran ${mappedAction.type}("${mappedAction.text || `${mappedAction.x},${mappedAction.y}`}") ${repeatActionCount + 1}x in a row. Stop repeating it and try a different approach (focus an open window, use USER FOLDERS path, click a visible control, or call log_incident if blocked).`;
+        recordTrace("Loop guard triggered", mappedAction.type);
+      }
+
+      let extraHint = "";
+      if (!execRes.ok && mappedAction.type === "focus_window" && /not found/i.test(execRes.detail)) {
+        extraHint = " That window is not open — call focus_window with launch=true or launch_app (or use hotkey meta+e for File Explorer).";
+      }
+
       const verifyStatus = execRes.ok ? "verified" : "failed";
       const verifyDetail = execRes.ok
         ? isUtility
@@ -656,7 +682,7 @@ async function runLiveStreamJob({
           : frameUpdated
             ? `${execRes.detail} (settled frame streamed)`
             : execRes.detail
-        : execRes.detail;
+        : `${execRes.detail}${extraHint}`;
 
       const step = memory.addRunStep(run.id, {
         stepIndex: stepIndex++,
@@ -683,6 +709,7 @@ async function runLiveStreamJob({
               ok: execRes.ok,
               detail: verifyDetail,
               frameUpdated,
+              ...(loopWarning ? { loopWarning } : {}),
               memory: memory.memorySnapshot(run.id),
               ...(execRes.utilityResult !== undefined ? { result: execRes.utilityResult } : {}),
             },

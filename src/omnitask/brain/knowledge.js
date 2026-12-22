@@ -15,9 +15,9 @@ const BUILTIN_KNOWLEDGE = Object.freeze([
     id: "knw_files_explorer",
     topic: "File Explorer, Folders & Files",
     category: "files",
-    keywords: "file explorer folder directory files copy move rename delete create path downloads documents desktop zip extract",
+    keywords: "file explorer folder directory files copy move rename delete create path downloads documents desktop zip extract pdf split merge",
     content:
-      "When OS_UTILS is yes, prefer direct fs_list/fs_read_text/fs_mkdir/fs_write_text/fs_append_text/fs_move instead of dragging icons (faster and exact). In File Explorer: launch_app('files') or meta+e opens Explorer; ctrl+l focuses path bar (type full folder path + enter); ctrl+shift+n creates New Folder; f2 renames selected item; ctrl+f searches current folder; ctrl+x/c/v moves or copies; enter opens.",
+      "Never guess C:\\Users\\Public\\Desktop — use the exact USER FOLDERS path provided (Desktop, Downloads, Documents, Pictures) or launch_app('desktop') / 'downloads' / 'documents'. When OS_UTILS is yes, prefer direct fs_list/fs_read_text/fs_mkdir/fs_write_text/fs_append_text/fs_move instead of dragging icons. In File Explorer: focus an existing File Explorer window first (never launch duplicates); ctrl+l focuses path bar (paste folder path + enter); ctrl+shift+n creates New Folder; f2 renames; ctrl+x/c/v moves or copies. For binary tasks like splitting/merging PDFs, use an allowed tool/script rather than clicking around a viewer.",
   },
   {
     id: "knw_browsers",

@@ -56,6 +56,7 @@ interface SettingsViewProps {
   hideWindowDuringRuns: boolean;
   allowWebResearch: boolean;
   enableFastPath: boolean;
+  allowAutoFallback: boolean;
   defaultExecutionMode: ExecutionMode;
   hotkey: string;
   interactionPrefs: InteractionPrefs;
@@ -78,6 +79,7 @@ export function SettingsView({
   hideWindowDuringRuns,
   allowWebResearch,
   enableFastPath,
+  allowAutoFallback,
   defaultExecutionMode,
   hotkey,
   interactionPrefs,
@@ -533,6 +535,14 @@ export function SettingsView({
                   type="checkbox"
                   checked={enableFastPath}
                   onChange={(e) => onSaveSetting("enableFastPath", e.target.checked)}
+                />
+              </label>
+              <label className="switch-row muted">
+                <span>Auto-switch to local backup on quota limit</span>
+                <input
+                  type="checkbox"
+                  checked={allowAutoFallback}
+                  onChange={(e) => onSaveSetting("allowAutoFallback", e.target.checked)}
                 />
               </label>
             </div>

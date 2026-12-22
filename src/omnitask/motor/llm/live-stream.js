@@ -26,6 +26,19 @@ function normalizeModelName(model) {
   return raw.startsWith("models/") ? raw : `models/${raw}`;
 }
 
+function isQuotaErrorMessage(text) {
+  return /exceeded your current quota|resource_exhausted|quota\s*exceeded|rate[\s_-]*limit|billing\s+details|\bcode\s+1011\b|\bhttp\s+429\b/i.test(
+    String(text || ""),
+  );
+}
+
+function makeStreamError(message, { code, isQuota = false } = {}) {
+  const err = Error(message);
+  if (code !== undefined) err.code = code;
+  if (isQuota || isQuotaErrorMessage(message)) err.isQuotaError = true;
+  return err;
+}
+
 // Persistent bidirectional WebSocket session streaming change-gated JPEG screen
 // frames + optional 16 kHz PCM voice coaching audio and receiving incremental
 // text + asynchronous tool calls with zero HTTP round-trip cold start.
@@ -110,13 +123,13 @@ function createLiveStreamSession({
       }, timeoutMs);
       timer.unref?.();
 
-      const finishReject = (err) => {
+      const finishReject = (err, extra = {}) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         const msg = redactStreamError(err?.message || err, key);
         close("error");
-        reject(Error(msg));
+        reject(makeStreamError(msg, { code: extra.code ?? err?.code, isQuota: extra.isQuota || err?.isQuotaError }));
       };
 
       const retryWithAudio = () => {
@@ -207,9 +220,9 @@ function createLiveStreamSession({
             return;
           }
           if (!settled) {
-            finishReject(Error(`Live stream rejected setup: ${detail}`));
+            finishReject(makeStreamError(`Live stream rejected setup: ${detail}`));
           } else {
-            onError(Error(detail));
+            onError(makeStreamError(detail));
           }
           return;
         }
@@ -283,11 +296,12 @@ function createLiveStreamSession({
         setupReady = false;
         closed = true;
         if (!settled) {
-          finishReject(
-            Error(
-              `Live WebSocket closed before setup completed (code ${code}${reason ? `: ${redactStreamError(reason, key)}` : ""}).`,
-            ),
-          );
+          const cleanReason = redactStreamError(reason, key);
+          const quotaHit = code === 1011 || isQuotaErrorMessage(cleanReason);
+          const msg = quotaHit
+            ? `API quota or rate limit exceeded (code ${code}${cleanReason ? `: ${cleanReason}` : ""}). Switch to a backup model or local loopback model in Settings.`
+            : `Live WebSocket closed before setup completed (code ${code}${cleanReason ? `: ${cleanReason}` : ""}).`;
+          finishReject(makeStreamError(msg, { code, isQuota: quotaHit }), { code, isQuota: quotaHit });
         }
         onClose({ code, reason: redactStreamError(reason, key), wasOpen });
       });
@@ -411,4 +425,4 @@ function createLiveStreamSession({
   };
 }
 
-module.exports = { createLiveStreamSession, redactStreamError, normalizeModelName };
+module.exports = { createLiveStreamSession, redactStreamError, normalizeModelName, isQuotaErrorMessage };

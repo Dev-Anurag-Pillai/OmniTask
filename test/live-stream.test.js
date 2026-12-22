@@ -404,3 +404,66 @@ test("Live WebSocket automatically retries with AUDIO modality when endpoint rej
     await server.close();
   }
 });
+
+test("Live Stream falls back seamlessly to backup HTTP/local model on WebSocket code 1011 quota error and sends USER FOLDERS", async () => {
+  const { buildLiveSetupInstruction } = require("../src/omnitask/runtime/live-loop");
+  const setupText = buildLiveSetupInstruction({
+    job: { name: "Folder Job", playbook: { goal: "Open Desktop temp" }, allowOsUtilities: false },
+    rules: [],
+  });
+  assert.match(setupText, /USER FOLDERS.*Desktop=/);
+
+  const server = await startMockLiveServer((ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (msg.setup) {
+        ws.close(1011, "You exceeded your current quota, please check your plan and billing details.");
+      }
+    });
+  });
+
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const job = memory.createJob({ name: "Quota Fallback Job", autonomyMode: "autonomous", executionMode: "live" });
+  const motor = createOmniMotor({ wait: async () => {} });
+  motor.captureScreen = async () => ({
+    image: "data:image/jpeg;base64,U1RBVElD",
+    activeWindow: { title: "Desktop" },
+    openWindows: [],
+    controls: [],
+  });
+
+  let backupInvoked = false;
+  const runtime = createAutonomousRuntime({
+    motor,
+    memory,
+    resolveFallbackConfig: async (err) => {
+      assert.match(err.message, /quota/i);
+      backupInvoked = true;
+      return {
+        protocol: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+        model: "local-backup",
+        overrideComplete: async () => ({
+          thought: "Completed via backup model",
+          actions: [{ type: "done", summary: "Finished on local backup after quota hit." }],
+        }),
+      };
+    },
+    wait: async () => {},
+  });
+
+  try {
+    const res = await runtime.runJob({
+      jobId: job.id,
+      llmConfig: { protocol: "live_websocket", baseUrl: server.url, model: "live-model" },
+    });
+    assert.equal(backupInvoked, true, "Expected automatic fallback to backup model on code 1011 quota error");
+    assert.equal(res.run.status, "completed");
+    assert.match(res.run.summary, /local backup/i);
+  } finally {
+    motor.dispose();
+    db.close();
+    await server.close();
+  }
+});

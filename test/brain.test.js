@@ -264,3 +264,80 @@ test("Cache-first researcher serves local memory with 0 fetches, strips HTML/sec
   assert.equal(wikiSnips[0].snippet, "Official API extract text.");
   db.close();
 });
+
+test("Skill Compiler cleans up draft fallback stages on real compile, detects run commands, and uses backup model on quota/timeout", async () => {
+  const db = openDatabase(":memory:");
+  const memory = createMemoryStore(db);
+  const { createSkillCompiler, isRunCommand } = require("../src/omnitask/brain/skill-compiler");
+
+  // 1. Run-intent detection never matches conditional teaching rules
+  assert.equal(isRunCommand("run this job"), true);
+  assert.equal(isRunCommand("start"), true);
+  assert.equal(isRunCommand("Please run it now!"), true);
+  assert.equal(isRunCommand("When an alert appears, run this job"), false);
+
+  // 2. Typing "run this job" returns run_requested without mutating playbook
+  const job = memory.createJob({ name: "Untitled Job" });
+  const runCompiler = createSkillCompiler({ memory });
+  const runRes = await runCompiler.compileTurn({ jobId: job.id, instruction: "run this job" });
+  assert.equal(runRes.action, "run_requested");
+  assert.equal(memory.getJob(job.id).playbook.stages.length, 0);
+
+  // 3. First failed compile saves draft stages (no backup available); next real compile (via backup model on quota error!) cleanly replaces those drafts
+  let callCount = 0;
+  let allowBackup = false;
+  const compiler = createSkillCompiler({
+    memory,
+    llm: {
+      complete: async (req) => {
+        callCount++;
+        if (callCount === 1) throw Error("Live WebSocket response timed out after 20s.");
+        if (req.protocol === "live_websocket") {
+          const err = Error("code 1011: You exceeded your current quota");
+          err.isQuotaError = true;
+          throw err;
+        }
+        return {
+          text: JSON.stringify({
+            suggestedName: "Process Desktop Folder",
+            summary: "Cleanly process folder files.",
+            playbook: {
+              goal: "Process all files in Desktop temp folder cleanly.",
+              context: "Windows File Explorer",
+              stages: [
+                { title: "Open Desktop temp folder", intent: "Open folder", guidance: "Use USER FOLDERS path", verifyCondition: "Folder open" },
+                { title: "Process and save output", intent: "Process files", guidance: "Save results", verifyCondition: "Output saved" },
+              ],
+            },
+            newRules: [],
+            clarifyingQuestions: [],
+            assistantReply: "Compiled cleanly.",
+          }),
+        };
+      },
+    },
+    resolveFallbackConfig: async () =>
+      allowBackup ? { protocol: "ollama", baseUrl: "http://127.0.0.1:11434", model: "local-backup" } : null,
+  });
+
+  const draftTurn = await compiler.compileTurn({
+    jobId: job.id,
+    instruction: "Open Desktop temp folder. Do something. Save output.",
+    llmConfig: { protocol: "live_websocket", model: "live-model" },
+  });
+  assert.equal(draftTurn.usedFallback, true);
+  assert.equal(draftTurn.job.playbook.stages.length, 3);
+  assert.ok(draftTurn.job.playbook.stages.every((s) => s.isDraft === true));
+
+  allowBackup = true;
+  const realTurn = await compiler.compileTurn({
+    jobId: job.id,
+    instruction: "Use Desktop folder.",
+    llmConfig: { protocol: "live_websocket", model: "live-model" },
+  });
+  assert.equal(realTurn.usedFallback, false);
+  assert.equal(realTurn.job.playbook.stages.length, 2, "Prior draft fallback stages MUST be replaced cleanly");
+  assert.ok(realTurn.job.playbook.stages.every((s) => !s.isDraft));
+  assert.match(realTurn.assistantReply, /backup model: ollama \/ local-backup/i);
+  db.close();
+});

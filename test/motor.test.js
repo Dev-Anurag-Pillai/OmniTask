@@ -641,4 +641,15 @@ test("apps.findInstalledShortcut matches aliases and launchApp enforces safe HTT
   await assert.rejects(() => adapter.launchApp("http://insecure.example"), /not found|not allowlisted/i);
   await assert.rejects(() => adapter.launchApp("https://user:pass@example.com"), /not allowlisted/i);
   await assert.rejects(() => adapter.launchApp("javascript:alert(1)"), /not found|not allowlisted/i);
+
+  // User folders discovery and AutoHotkey-style shortcut normalization (#e -> meta+e)
+  const { getUserFolders } = require("../src/omnitask/motor/apps");
+  const folders = getUserFolders();
+  assert.ok(folders.desktop && folders.downloads && folders.documents);
+  const { normalizeShortcut } = require("../app/commands");
+  assert.equal(normalizeShortcut("#e"), "meta+e");
+  assert.equal(normalizeShortcut("^l"), "ctrl+l");
+  assert.equal(normalizeShortcut("!tab"), "alt+tab");
+  assert.equal(normalizeShortcut("win+e"), "meta+e");
+  assert.equal(normalizeShortcut("+delete"), "+delete");
 });

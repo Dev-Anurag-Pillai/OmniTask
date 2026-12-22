@@ -5,9 +5,13 @@ const {
   validateBaseUrl,
   isLocalModelName,
 } = require("./protocols");
-const { createLiveStreamSession } = require("./live-stream");
+const { createLiveStreamSession, isQuotaErrorMessage } = require("./live-stream");
 
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function isQuotaError(err) {
+  return Boolean(err?.isQuotaError) || isQuotaErrorMessage(err?.message || err);
+}
 
 function redactError(message, apiKey) {
   let out = String(message || "Request failed.");
@@ -720,12 +724,16 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
         },
         retryOpts,
       );
-      if (!res.ok) {
-        const detail = await readApiErrorDetail(res, apiKey);
-        if (res.status === 401) throw Error(`Unauthorized API key for ${proto.label}${detail ? `: ${detail}` : "."}`);
-        if (res.status === 429) throw Error(`Rate limit reached for ${proto.label}${detail ? `: ${detail}` : "."}`);
-        throw Error(`${proto.label} returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
-      }
+        if (!res.ok) {
+          const detail = await readApiErrorDetail(res, apiKey);
+          if (res.status === 401) throw Error(`Unauthorized API key for ${proto.label}${detail ? `: ${detail}` : "."}`);
+          if (res.status === 429) {
+            const qe = Error(`Rate limit or quota reached for ${proto.label}${detail ? `: ${detail}` : "."}`);
+            qe.isQuotaError = true;
+            throw qe;
+          }
+          throw Error(`${proto.label} returned HTTP ${res.status}${detail ? `: ${detail}` : "."}`);
+        }
       const data = await res.json();
       const message = data?.choices?.[0]?.message || {};
       const toolCalls = Array.isArray(message.tool_calls)
@@ -750,7 +758,12 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
           `Request timed out after ${Math.round(effectiveTimeoutMs / 1000)}s waiting for model "${model}". The model may be overloaded — try again or pick another model in Settings.`,
         );
       }
-      throw Error(redactError(error.message, apiKey));
+      const wrapped = Error(redactError(error.message, apiKey));
+      if (error?.isQuotaError || isQuotaErrorMessage(wrapped.message)) {
+        wrapped.isQuotaError = true;
+      }
+      if (error?.code !== undefined) wrapped.code = error.code;
+      throw wrapped;
     }
   }
 
@@ -841,6 +854,7 @@ function createLLMRouter({ request = fetch, defaultConfig = () => ({}), wait = d
 
 module.exports = {
   createLLMRouter,
+  isQuotaError,
   redactError,
   fetchWithRetry,
   toMessagesProtocolPayload,

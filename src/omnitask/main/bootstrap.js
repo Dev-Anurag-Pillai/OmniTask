@@ -244,14 +244,36 @@ function initApp() {
     },
   });
 
+  const resolveFallbackConfig = async (_err, primaryCfg) => {
+    if (!memory.getSetting("allowAutoFallback", true)) return null;
+    if (primaryCfg?.protocol === "ollama") return null;
+    try {
+      const models = await motor.llm.listModels({
+        protocol: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+      });
+      if (!models.length) return null;
+      const preferred =
+        models.find((m) => /qwen3-vl|qwen2\.5vl|llava|gemma4|qwen3\.5/i.test(m)) || models[0];
+      return {
+        protocol: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+        model: preferred,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const researcher = createResearcher({ memory, llm: motor.llm });
-  const compiler = createSkillCompiler({ llm: motor.llm, memory });
+  const compiler = createSkillCompiler({ llm: motor.llm, memory, resolveFallbackConfig });
   const coaching = createCoachingEngine({ memory });
   let studioMinimizedForRun = false;
   const runtime = createAutonomousRuntime({
     motor,
     memory,
     researcher,
+    resolveFallbackConfig,
     getRuntimePrefs: () => ({
       allowWebResearch: memory.getSetting("allowWebResearch", true),
       enableFastPath: memory.getSetting("enableFastPath", true),

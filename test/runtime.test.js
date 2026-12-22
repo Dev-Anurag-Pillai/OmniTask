@@ -1070,7 +1070,23 @@ test("Runtime redirects duplicate launch_app to focusWindow, logs only executed 
   assert.match(res.steps[0].verifyDetail, /Focused already-open window/);
   // Step 1 repeated the exact same action -> LOOP ALERT must fire in recoveryHint on Step 2.
   assert.ok(hintsSeen.some((h) => /LOOP ALERT/i.test(h)), "Expected LOOP ALERT after repeating identical action");
-  const { summarizeAction } = require("../src/omnitask/runtime/loop");
+  const { summarizeAction, findMatchingOpenWindow } = require("../src/omnitask/runtime/loop");
   assert.equal(summarizeAction({ type: "launch_app", text: "ulaa" }), 'launch_app("ulaa")');
+  // Must ignore Windows shell "Program Manager" when matching File Explorer, and match real Explorer windows.
+  assert.equal(
+    findMatchingOpenWindow("File Explorer", [{ title: "Program Manager", processName: "explorer.exe" }]),
+    null,
+  );
+  assert.equal(
+    findMatchingOpenWindow("File Explorer", [
+      { title: "Program Manager", processName: "explorer.exe" },
+      { title: "temp - File Explorer", processName: "explorer.exe" },
+    ])?.title,
+    "temp - File Explorer",
+  );
+  assert.equal(
+    findMatchingOpenWindow("desktop", [{ title: "temp - File Explorer", processName: "explorer.exe" }]),
+    null,
+  );
   db.close();
 });

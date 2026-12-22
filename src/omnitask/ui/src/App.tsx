@@ -266,12 +266,30 @@ function StudioApp() {
             }
             onTeach={async (instruction) => {
               setIsTeaching(true);
+              let runRequested = false;
               try {
-                await call("omnitask:teach:send", { jobId: jobDetail.job.id, instruction });
+                const res = await call<{ action?: string }>("omnitask:teach:send", {
+                  jobId: jobDetail.job.id,
+                  instruction,
+                });
+                runRequested = res?.action === "run_requested";
                 await refreshAll();
                 await loadJobDetail(jobDetail.job.id);
               } finally {
                 setIsTeaching(false);
+              }
+              if (runRequested && !isRunning) {
+                setLiveSteps([]);
+                setIsRunning(true);
+                try {
+                  await call("omnitask:runtime:run", { jobId: jobDetail.job.id });
+                } catch (err) {
+                  setInterruptBanner((err as Error).message);
+                } finally {
+                  setIsRunning(false);
+                  await refreshAll();
+                  await loadJobDetail(jobDetail.job.id);
+                }
               }
             }}
             onToggleRun={async () => {
@@ -426,6 +444,7 @@ function StudioApp() {
           hideWindowDuringRuns={boot.settings.hideWindowDuringRuns}
           allowWebResearch={boot.settings.allowWebResearch ?? true}
           enableFastPath={boot.settings.enableFastPath ?? true}
+          allowAutoFallback={boot.settings.allowAutoFallback ?? true}
           defaultExecutionMode={boot.settings.defaultExecutionMode || "standard"}
           hotkey={boot.settings.hotkey}
           interactionPrefs={boot.settings.interactionPrefs}

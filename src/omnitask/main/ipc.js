@@ -64,6 +64,7 @@ function registerIpcHandlers({
         hideWindowDuringRuns: memory.getSetting("hideWindowDuringRuns", false),
         allowWebResearch: memory.getSetting("allowWebResearch", true),
         enableFastPath: memory.getSetting("enableFastPath", true),
+        allowAutoFallback: memory.getSetting("allowAutoFallback", true),
         interactionPrefs: normalizeInteractionPrefs(
           memory.getSetting("interactionPrefs", DEFAULT_INTERACTION_PREFS),
         ),

@@ -235,6 +235,7 @@ export interface BootstrapPayload {
     hideWindowDuringRuns: boolean;
     allowWebResearch: boolean;
     enableFastPath: boolean;
+    allowAutoFallback: boolean;
     interactionPrefs: InteractionPrefs;
   };
 }

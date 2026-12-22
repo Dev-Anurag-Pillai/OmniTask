@@ -7,6 +7,8 @@ const { logIncident, saveScreenshot } = require("./incident-log");
 const { createStageTracker } = require("./stage-tracker");
 const { searchKnowledge, formatKnowledgeForPrompt } = require("../brain/knowledge");
 const { runLiveStreamJob: runDedicatedLiveStreamJob } = require("./live-loop");
+const { formatUserFoldersLine } = require("../motor/apps");
+const { isQuotaError } = require("../motor/llm/router");
 
 const UTILITY_TYPES = new Set([
   "clipboard_read",
@@ -464,20 +466,27 @@ function findMatchingOpenWindow(target, openWindows) {
   const q = String(target || "").trim().toLowerCase();
   if (!q || !Array.isArray(openWindows) || !openWindows.length) return null;
   if (/^https?:\/\//i.test(q) || /^ms-settings:/i.test(q) || /^mailto:/i.test(q)) return null;
-  // Ignore generic alias "browser" when multiple browsers might exist, unless matching specific app.
-  if (q === "browser") return null;
+  // Ignore generic alias "browser" or folder aliases (opening Desktop/Downloads should open that folder).
+  if (["browser", "desktop", "downloads", "documents", "pictures", "videos", "home"].includes(q)) {
+    return null;
+  }
+  const wantsExplorer = /^(?:file\s*explorer|explorer|files)$/i.test(q);
   const cleaned = q
     .replace(/^(?:launch|open|start|run)\s+/i, "")
     .replace(/\b(?:app|application|browser|window|the)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const needle = cleaned.length >= 3 ? cleaned : q;
+  const needle = wantsExplorer ? "explorer" : cleaned.length >= 3 ? cleaned : q;
   if (needle.length < 3) return null;
+  const SHELL_TITLES = /^(?:omnitask\b|program manager$|windows input experience$|settings$)/i;
   return (
     openWindows.find((w) => {
       const title = String(w?.title || "").trim();
-      if (!title || /^omnitask\b/i.test(title)) return false;
+      if (!title || SHELL_TITLES.test(title)) return false;
       const proc = String(w?.processName || "").replace(/\.exe$/i, "").toLowerCase();
+      if (wantsExplorer) {
+        return proc === "explorer" || /file explorer/i.test(title);
+      }
       return title.toLowerCase().includes(needle) || (proc && proc.includes(needle));
     }) || null
   );
@@ -528,6 +537,7 @@ function buildStepPrompt({
   return [
     `${modeNote} | OS_UTILS: ${job.allowOsUtilities ? "yes" : "no"}`,
     `GOAL: ${job.playbook?.goal || job.name}`,
+    `USER FOLDERS: ${formatUserFoldersLine()}`,
     stageSection,
     knowledgeBlock ? `KNOWLEDGE:\n${knowledgeBlock}` : "",
     lastResearch ? `RESEARCH: ${lastResearch}` : "",
@@ -550,6 +560,7 @@ function createAutonomousRuntime({
   motor,
   memory,
   researcher,
+  resolveFallbackConfig,
   getRuntimePrefs = () => ({ allowWebResearch: true, enableFastPath: true }),
   screenshotsDir,
   clipboard,
@@ -859,13 +870,15 @@ function createAutonomousRuntime({
     onEvent({ type: "run_started", run, job });
 
     try {
+      let activeLlmConfig = llmConfig;
+      let triedBackup = false;
       const requestedExecutionMode = executionModeOverride || job.executionMode || "standard";
       const wantsLiveStream =
-        requestedExecutionMode === "live" || llmConfig?.protocol === "live_websocket";
+        requestedExecutionMode === "live" || activeLlmConfig?.protocol === "live_websocket";
 
       if (
         requestedExecutionMode === "live" &&
-        llmConfig?.protocol !== "live_websocket" &&
+        activeLlmConfig?.protocol !== "live_websocket" &&
         (autonomyMode === "supervised" || autonomyMode === "autonomous")
       ) {
         throw Error(
@@ -876,36 +889,68 @@ function createAutonomousRuntime({
       if (
         wantsLiveStream &&
         (autonomyMode === "supervised" || autonomyMode === "autonomous") &&
-        !llmConfig?.overrideComplete &&
+        !activeLlmConfig?.overrideComplete &&
         typeof motor.llm.openLiveStream === "function"
       ) {
-        return await runDedicatedLiveStreamJob({
-          motor,
-          memory,
-          screenshotsDir,
-          job,
-          run,
-          rules,
-          stageTracker,
-          autonomyMode,
-          llmConfig,
-          maxSteps,
-          recordTrace,
-          runStartMs,
-          history,
-          trace,
-          executeAction,
-          applyMemoryOps,
-          logIncidentFn: logIncident,
-          onEvent,
-          wait,
-          frameIntervalMs,
-          actionSettleMs,
-          idleTimeoutMs,
-          onLiveSession: (sess) => {
-            activeLiveSession = sess;
-          },
-        });
+        let liveRes = null;
+        let liveErr = null;
+        try {
+          liveRes = await runDedicatedLiveStreamJob({
+            motor,
+            memory,
+            screenshotsDir,
+            job,
+            run,
+            rules,
+            stageTracker,
+            autonomyMode,
+            llmConfig: activeLlmConfig,
+            maxSteps,
+            recordTrace,
+            runStartMs,
+            history,
+            trace,
+            executeAction,
+            applyMemoryOps,
+            logIncidentFn: logIncident,
+            onEvent,
+            wait,
+            frameIntervalMs,
+            actionSettleMs,
+            idleTimeoutMs,
+            onLiveSession: (sess) => {
+              activeLiveSession = sess;
+            },
+          });
+        } catch (err) {
+          liveErr = err;
+        }
+        const failureMsg = liveErr?.message || (liveRes?.run?.status === "failed" ? liveRes.run.errorMessage : "");
+        if (
+          failureMsg &&
+          isQuotaError(liveErr || failureMsg) &&
+          typeof resolveFallbackConfig === "function" &&
+          !motor.safety.isAborted()
+        ) {
+          const backupCfg = await resolveFallbackConfig(liveErr || Error(failureMsg), activeLlmConfig);
+          if (backupCfg?.protocol && backupCfg?.model) {
+            triedBackup = true;
+            activeLlmConfig = backupCfg;
+            recordTrace(
+              `Quota hit — switching to backup model`,
+              `${backupCfg.protocol} / ${backupCfg.model}`,
+            );
+            memory.updateRun(run.id, { status: "running", summary: "", errorMessage: null });
+          } else if (liveErr) {
+            throw liveErr;
+          } else {
+            return liveRes;
+          }
+        } else if (liveErr) {
+          throw liveErr;
+        } else {
+          return liveRes;
+        }
       }
 
       if (motor.liveScreen?.start && autonomyMode !== "dry_run") {
@@ -935,7 +980,7 @@ function createAutonomousRuntime({
         const startedAt = Date.now();
         // 1. OBSERVE
         recordTrace(`Step ${stepIndex + 1} · Observing live screen`);
-        const isLocalModel = ["ollama", "lmstudio", "local_gguf"].includes(llmConfig?.protocol);
+        const isLocalModel = ["ollama", "lmstudio", "local_gguf"].includes(activeLlmConfig?.protocol);
         const beforeFrame = await motor.captureScreen({
           includeControls: true,
           includeOpenWindows: true,
@@ -1137,10 +1182,10 @@ function createAutonomousRuntime({
         // 2. THINK
         recordTrace(
           `Step ${stepIndex + 1}${stageTag} · Thinking`,
-          llmConfig?.model ? `${llmConfig.protocol} / ${llmConfig.model}` : "Local simulation",
+          activeLlmConfig?.model ? `${activeLlmConfig.protocol} / ${activeLlmConfig.model}` : "Local simulation",
         );
         let decision = null;
-        if (!llmConfig?.protocol || !llmConfig?.model) {
+        if (!activeLlmConfig?.protocol || !activeLlmConfig?.model) {
           if (autonomyMode === "dry_run") {
             const stage = curStage;
             decision = {
@@ -1202,18 +1247,21 @@ function createAutonomousRuntime({
           if (llmImage) {
             userContent.push({ type: "image_url", image_url: { url: llmImage } });
           }
-          const llmRes = await llmConfig.overrideComplete
-            ? await llmConfig.overrideComplete({
-                job,
-                rules,
-                memoryEntries: memEntries,
-                history,
-                frame: beforeFrame,
-                recoveryHint,
-                stepIndex,
-              })
-            : await motor.llm.complete({
-                ...llmConfig,
+          let llmRes;
+          if (activeLlmConfig.overrideComplete) {
+            llmRes = await activeLlmConfig.overrideComplete({
+              job,
+              rules,
+              memoryEntries: memEntries,
+              history,
+              frame: beforeFrame,
+              recoveryHint,
+              stepIndex,
+            });
+          } else {
+            const callStandard = (cfg) =>
+              motor.llm.complete({
+                ...cfg,
                 jsonMode: true,
                 maxTokens: 768,
                 signal: motor.safety.getSignal(),
@@ -1228,6 +1276,27 @@ function createAutonomousRuntime({
                   { role: "user", content: userContent },
                 ],
               });
+            try {
+              llmRes = await callStandard(activeLlmConfig);
+            } catch (primaryErr) {
+              if (!triedBackup && isQuotaError(primaryErr) && typeof resolveFallbackConfig === "function" && !motor.safety.isAborted()) {
+                const backupCfg = await resolveFallbackConfig(primaryErr, activeLlmConfig);
+                if (backupCfg?.protocol && backupCfg?.model) {
+                  triedBackup = true;
+                  activeLlmConfig = backupCfg;
+                  recordTrace(
+                    "Quota hit — switching to backup model",
+                    `${backupCfg.protocol} / ${backupCfg.model}`,
+                  );
+                  llmRes = await callStandard(activeLlmConfig);
+                } else {
+                  throw primaryErr;
+                }
+              } else {
+                throw primaryErr;
+              }
+            }
+          }
 
           decision =
             typeof llmRes === "object" && (llmRes?.action || Array.isArray(llmRes?.actions) || llmRes?.type)
@@ -1235,10 +1304,10 @@ function createAutonomousRuntime({
               : extractJsonObject(llmRes?.text || "");
 
           // One-shot automatic repair retry instead of crashing on malformed/truncated JSON.
-          if ((!decision || normalizeDecisionActions(decision).length === 0) && !llmConfig.overrideComplete && !motor.safety.isAborted()) {
+          if ((!decision || normalizeDecisionActions(decision).length === 0) && !activeLlmConfig.overrideComplete && !motor.safety.isAborted()) {
             recordTrace(`Step ${stepIndex + 1} · Repairing response format`);
             const repairRes = await motor.llm.complete({
-              ...llmConfig,
+              ...activeLlmConfig,
               jsonMode: true,
               maxTokens: 384,
               maxRetries: 0,

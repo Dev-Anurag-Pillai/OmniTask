@@ -120,10 +120,16 @@ const aliasKeys = {
 // "+delete", "ctrl++a" and "ctrl+enter+" instead of dropping them. A literal
 // plus stays unsupported: unshifted "=" types "=" on a US layout.
 function normalizeShortcut(value) {
-  return value
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-    .trim()
+  let raw = String(value || "").toLowerCase().replace(/\s+/g, " ").trim();
+  // Expand leading modifier symbols (e.g. "#e" -> "meta+e", "^l" -> "ctrl+l", "!tab" -> "alt+tab")
+  // without altering literal "+" checks like "+delete" or "ctrl++a".
+  const symMatch = /^([#!^]+)([a-z0-9]+)$/i.exec(raw);
+  if (symMatch) {
+    const symMap = { "#": "meta", "^": "ctrl", "!": "alt" };
+    const mods = [...symMatch[1]].map((ch) => symMap[ch]).filter(Boolean);
+    raw = [...mods, symMatch[2]].join("+");
+  }
+  return raw
     .replace(/\s*\+\s*/g, "+")
     .split("+")
     .map((part) => (Object.hasOwn(aliasKeys, part) ? aliasKeys[part] : part))

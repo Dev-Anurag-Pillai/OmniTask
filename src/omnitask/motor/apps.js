@@ -1,8 +1,27 @@
 const { spawn } = require("node:child_process");
 const { existsSync, readdirSync } = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { windowsApps, openWindowsApp } = require("../../../app/windows-apps");
 const { programs } = require("../../../app/commands");
+
+function getUserFolders() {
+  const home = os.homedir();
+  const oneDrive = process.env.OneDrive || path.join(home, "OneDrive");
+  const pickDir = (...candidates) => candidates.find((p) => p && existsSync(p)) || candidates[0];
+  return {
+    home,
+    desktop: pickDir(path.join(home, "Desktop"), path.join(oneDrive, "Desktop")),
+    downloads: pickDir(path.join(home, "Downloads")),
+    documents: pickDir(path.join(home, "Documents"), path.join(oneDrive, "Documents")),
+    pictures: pickDir(path.join(home, "Pictures"), path.join(oneDrive, "Pictures")),
+    videos: pickDir(path.join(home, "Videos")),
+  };
+}
+
+function formatUserFoldersLine(folders = getUserFolders()) {
+  return `Desktop="${folders.desktop}" | Downloads="${folders.downloads}" | Documents="${folders.documents}" | Pictures="${folders.pictures}"`;
+}
 
 const SAFE_URI_SCHEMES =
   /^(?:ms-settings|mailto|ms-clock|ms-calculator|microsoft\.windows\.camera|ms-photos|ms-windows-store|windowsdefender|ms-screenclip):[a-z0-9._/?=&%-]*$/i;
@@ -409,6 +428,16 @@ function createAppsAdapter({
       return launchUri(cleanTarget);
     }
 
+    // 1.5 Known user folders ("desktop", "downloads", "documents", "pictures", "videos", "home")
+    if (process.platform === "win32" && safeArgs.length === 0) {
+      const folderKey = lower.replace(/^(?:my|the|user)\s+/, "").replace(/\s+folder$/, "");
+      const folders = getUserFolders();
+      if (Object.hasOwn(folders, folderKey) && folders[folderKey] && existsSync(folders[folderKey])) {
+        const explorer = path.join(process.env.SystemRoot || "C:\\Windows", "explorer.exe");
+        return launchExecutable(explorer, [folders[folderKey]]);
+      }
+    }
+
     // 2. General OS aliases mapped from app/commands.js (settings, calculator, notes, files, etc.)
     if (process.platform === "win32" && Object.hasOwn(programs, lower) && programs[lower][1]) {
       const mapped = programs[lower][1];
@@ -460,4 +489,11 @@ function createAppsAdapter({
   return { listWindows, getActiveWindow, focusWindow, launchApp, listInstalledApps };
 }
 
-module.exports = { createAppsAdapter, listWindowsWin32, findInstalledShortcut, scanStartMenuShortcuts };
+module.exports = {
+  createAppsAdapter,
+  listWindowsWin32,
+  findInstalledShortcut,
+  scanStartMenuShortcuts,
+  getUserFolders,
+  formatUserFoldersLine,
+};
