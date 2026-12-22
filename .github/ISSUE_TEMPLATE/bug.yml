@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a crash, wrong action, or unexpected behavior in OmniTask
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected OmniTask to do.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Execution & autonomy mode
+      options:
+        - Standard — Dry-Run
+        - Standard — Guide
+        - Standard — Supervised
+        - Standard — Autonomous
+        - Live Stream (WebSocket) — Supervised
+        - Live Stream (WebSocket) — Autonomous
+        - Teaching / Watch & Learn
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Protocol & model used
+      placeholder: e.g. Local Loopback (Ollama) / qwen2.5vl:7b
+  - type: input
+    id: version
+    attributes:
+      label: OmniTask version & OS
+      placeholder: e.g. v1.0.0 on Windows 11 x64
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Never include API keys, private screenshots, or omnitask.db files.

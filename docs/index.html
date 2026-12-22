@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OmniTask — Autonomous AI Employee for Windows</title>
+    <meta
+      name="description"
+      content="Open-source autonomous AI employee for Windows. Learns complete desktop workflows from voice, text, and live demos, writes its own Python/Node/PowerShell skills, remembers tasks in SQLite, schedules shifts, and runs locally or in the cloud."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="OmniTask — Autonomous AI Employee for Windows" />
+    <meta
+      property="og:description"
+      content="Beyond single-action desktop agents: trainable multi-app workflows, dynamic self-built Python/Node/PowerShell skills, 4-tier SQLite memory, live 1 FPS WebSocket streaming, and local-first model routing."
+    />
+    <meta property="og:image" content="https://dev-anurag-pillai.github.io/OmniTask/social.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OmniTask — Autonomous AI Employee for Windows" />
+    <meta
+      name="twitter:description"
+      content="Open-source autonomous AI employee for Windows that learns any workflow and builds its own reusable skills."
+    />
+    <meta name="twitter:image" content="https://dev-anurag-pillai.github.io/OmniTask/social.png" />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #171717;
+        --surface: #212121;
+        --border: #2f2f2f;
+        --text: #ececec;
+        --muted: #a1a1a1;
+        --btn: #ffffff;
+        --btn-text: #111111;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.55;
+      }
+      main {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 48px 24px 80px;
+      }
+      .hero { text-align: center; margin-bottom: 48px; }
+      .hero img {
+        width: 100%;
+        max-width: 780px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        margin-bottom: 24px;
+      }
+      h1 { font-size: clamp(2rem, 4vw, 3rem); margin: 0 0 12px; letter-spacing: -0.02em; }
+      p.lead { color: var(--muted); max-width: 680px; margin: 0 auto 24px; font-size: 1.05rem; }
+      .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+      .btn {
+        display: inline-block;
+        padding: 11px 20px;
+        border-radius: 999px;
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 0.95rem;
+        border: 1px solid var(--border);
+        color: var(--text);
+        background: var(--surface);
+      }
+      .btn.primary { background: var(--btn); color: var(--btn-text); border-color: var(--btn); }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 16px;
+        margin-top: 32px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      .card h2 { font-size: 1.05rem; margin: 0 0 8px; }
+      .card p { margin: 0; color: var(--muted); font-size: 0.93rem; }
+      footer { margin-top: 56px; text-align: center; color: var(--muted); font-size: 0.88rem; }
+      footer a { color: var(--text); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section class="hero">
+        <img src="social.png" alt="OmniTask — Autonomous AI Employee for Windows" />
+        <h1>OmniTask</h1>
+        <p class="lead">
+          Open-source autonomous AI employee for Windows. Learns complete multi-app workflows from voice, text, or live demos, writes its own Python, Node.js, and PowerShell skills, remembers everything in SQLite, and runs locally or in the cloud.
+        </p>
+        <div class="cta">
+          <a class="btn primary" href="https://github.com/Dev-Anurag-Pillai/OmniTask/releases/download/v1.0.0/OmniTask-Setup-1.0.0.exe">Download for Windows (v1.0.0)</a>
+          <a class="btn" href="https://github.com/Dev-Anurag-Pillai/OmniTask">View on GitHub</a>
+          <a class="btn" href="https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/docs/install-and-settings.md">Install &amp; Settings Guide</a>
+        </div>
+      </section>
+      <section class="grid">
+        <div class="card">
+          <h2>Self-Built Dynamic Skills</h2>
+          <p>Writes, tests, repairs, and saves reusable Python, Node.js, and PowerShell scripts inside an isolated workspace — no manual programming required.</p>
+        </div>
+        <div class="card">
+          <h2>4-Tier Persistent Memory</h2>
+          <p>Retains Working Memory, Living Playbooks, permanent coaching rules, and verified fast-path replay so repeated shifts run faster with fewer LLM calls.</p>
+        </div>
+        <div class="card">
+          <h2>Per-Task Model Routing</h2>
+          <p>Assign separate models for Live Streaming (1 FPS WebSocket), Reasoning &amp; Code, Standard Actions, and automatic Backup Failover.</p>
+        </div>
+        <div class="card">
+          <h2>Local-First &amp; Safe</h2>
+          <p>Runs 100% offline with Ollama, LM Studio, or local GGUF models. Enforces sandboxed windows, encrypted keychain secrets, shell-free execution, and an always-armed Esc kill switch.</p>
+        </div>
+      </section>
+      <footer>
+        MIT License · <a href="https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/ROADMAP.md">Roadmap</a> ·
+        <a href="https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/docs/local.md">Offline Setup</a> ·
+        <a href="https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/SECURITY.md">Security</a>
+      </footer>
+    </main>
+  </body>
+</html>

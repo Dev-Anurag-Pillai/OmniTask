@@ -1,0 +1,25 @@
+# OmniTask
+
+> Open-source, domain-agnostic autonomous AI employee platform for Windows (Electron + Node.js + React + SQLite).
+
+OmniTask goes beyond short single-action desktop clickers to learn and execute complete repeatable multi-app workflows across any Windows software, browser, Office suite, terminal, or folder.
+
+## Key Capabilities
+- Conversational Skill Compiler + Living Skill Playbooks (zero hardcoded domains)
+- Multimodal Watch & Learn recorder compiling semantic intent from clicks, typing, windows, and voice narration
+- Autonomous Self-Built Skills Engine: writes, tests, fixes, and saves reusable Python, Node.js, and PowerShell scripts inside `%APPDATA%\OmniTask\skills\` with isolated `.venv` package installs (`shell: false`)
+- 4-tier persistent SQLite memory (Working Memory, Playbooks, Permanent `WHEN -> DO` Rules, Episodic Runs & Incidents) + verified fast-path procedure replay (0 LLM calls on repeat runs)
+- Cache-first online research (local SQLite first, keyless HTTPS JSON APIs, permanent caching)
+- Per-task model profiles & role routing: `Standard screen actions`, `Live screen streaming` (1 FPS change-gated WebSocket + 16 kHz PCM voice coaching), `Reasoning & skill authoring`, and `Backup / quota failover`
+- Workday Scheduler & single-seat Resource Arbiter (`once`, `cron`, `interval`, `chain`, `folder`, `window`, `webhook`)
+- Four autonomy levels (`Dry-Run`, `Guide`, `Supervised`, `Autonomous`) with always-armed `Esc` emergency kill switch
+- Offline-first: supports Ollama, LM Studio, local GGUF vision servers, and offline Windows speech dictation alongside cloud APIs
+
+## Links
+- Repository: https://github.com/Dev-Anurag-Pillai/OmniTask
+- Latest Release: https://github.com/Dev-Anurag-Pillai/OmniTask/releases/tag/v1.0.0
+- Install & Best Settings: https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/docs/install-and-settings.md
+- Local Offline Setup: https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/docs/local.md
+- Architecture: https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/docs/architecture.md
+- Roadmap: https://github.com/Dev-Anurag-Pillai/OmniTask/blob/main/ROADMAP.md
+- License: MIT
