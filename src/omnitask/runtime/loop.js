@@ -35,11 +35,46 @@ SPEED & PRECISION:
 - Complete ALL stages in order; if a stage is already visibly done or completed in your batch, include its ID in "doneStages" (never redo it). Do NOT return "done" while stages remain.
 - Never click/type inside OmniTask's own window unless the goal is about OmniTask. Never write memory keys starting with "_".
 
-Return ONLY compact JSON:
-{"thought":"<=18 words","stageStatus":"in_progress|completed","doneStages":[],"mem":[{"op":"set|append|delete","key":"","value":""}],"actions":[{"type":"click|double_click|right_click|drag|scroll|type|press|launch_app|focus_window|web_search|wait|clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec|done|incident","x":0,"y":0,"toX":0,"toY":0,"dy":0,"text":"","query":"","targetLabel":"","path":"","from":"","to":"","summary":""}]}`;
+Return ONLY compact JSON (omit unused keys):
+{"thought":"<=18 words","stageStatus":"in_progress|completed","doneStages":[],"mem":[{"op":"set|append|delete","key":"","value":""}],"actions":[...]}
+Action formats (put app/window/key/typed text in "text"):
+- {"type":"launch_app","text":"ulaa"}  (app name, alias, ms-settings:, or https:// URL)
+- {"type":"focus_window","text":"Chrome"}
+- {"type":"click|double_click|right_click","x":500,"y":300,"targetLabel":"Save"}
+- {"type":"drag","x":100,"y":200,"toX":500,"toY":200} | {"type":"scroll","dy":300}
+- {"type":"type","text":"hello"} | {"type":"press","text":"ctrl+l"}
+- {"type":"web_search","query":"shortcut for ..."} | {"type":"wait","ms":500}
+- {"type":"clipboard_read|clipboard_write|fs_list|fs_read_text|fs_mkdir|fs_write_text|fs_append_text|fs_move|utility_exec",...}
+- {"type":"done","summary":"..."} | {"type":"incident","summary":"..."}`;
 
 const LIVE_STREAM_SYSTEM_PROMPT = `You are OmniTask's real-time autonomous desktop AI watching a live screen stream.
 Work smoothly like a skilled human: use launch_app (aliases, installed apps, or https:// URLs) or focus_window instead of clicking Start, prefer shortcuts, call web_search when unsure (cached permanently), call complete_stage as each stage is confirmed (skipping none, never redoing done stages), keep state with memory_op, never click OmniTask's own window, and call finish_job ONLY after every stage is done.`;
+
+function firstNonEmpty(...values) {
+  for (const v of values) {
+    if (v === undefined || v === null) continue;
+    const s = String(v).trim();
+    if (s) return s;
+  }
+  return "";
+}
+
+function firstNonEmptyRaw(...values) {
+  for (const v of values) {
+    if (typeof v === "string" && v.length > 0) return v;
+  }
+  return "";
+}
+
+function extractAppTargetFromSummary(summary) {
+  const s = String(summary || "").trim();
+  const match = s.match(/^(?:launch|open|start|run)\s+(.+)$/i);
+  if (!match) return "";
+  return match[1]
+    .replace(/\s+(?:to|in order to|so that|for searching|for looking|and\s+(?:search|open|go|navigate|find|check|perform))\b.*$/i, "")
+    .replace(/[.,!;]+$/g, "")
+    .trim();
+}
 
 function normalizeAction(raw) {
   if (!raw) return null;
@@ -48,22 +83,37 @@ function normalizeAction(raw) {
   const type = String(raw.type || raw.action || "").trim().toLowerCase();
   if (!type) return null;
   const out = { ...raw, type };
-  // Normalize common model field-name variations so harmless aliases never break runs.
+  // Pick the first NON-EMPTY string (not ??) so echoed empty keys like text:"" never mask aliases or summary.
   if (type === "press") {
-    out.text = String(raw.text ?? raw.chord ?? raw.key ?? raw.keys ?? raw.hotkey ?? raw.shortcut ?? "").trim();
+    out.text = firstNonEmpty(raw.text, raw.chord, raw.key, raw.keys, raw.hotkey, raw.shortcut);
   } else if (type === "type") {
-    out.text = String(raw.text ?? raw.value ?? raw.content ?? raw.url ?? raw.input ?? "");
+    out.text = firstNonEmptyRaw(raw.text, raw.value, raw.content, raw.url, raw.input);
   } else if (type === "launch_app") {
-    out.text = String(raw.text ?? raw.app ?? raw.target ?? raw.name ?? raw.uri ?? "").trim();
+    out.text =
+      firstNonEmpty(
+        raw.text,
+        raw.app,
+        raw.name,
+        raw.target,
+        raw.application,
+        raw.program,
+        raw.uri,
+        raw.url,
+        raw.path,
+        raw.command,
+        raw.targetLabel,
+      ) || extractAppTargetFromSummary(raw.summary);
   } else if (type === "focus_window") {
-    out.text = String(raw.text ?? raw.window ?? raw.title ?? raw.target ?? raw.app ?? "").trim();
+    out.text =
+      firstNonEmpty(raw.text, raw.window, raw.title, raw.target, raw.app, raw.name, raw.targetLabel) ||
+      extractAppTargetFromSummary(raw.summary);
   } else if (type === "web_search") {
-    out.query = String(raw.query ?? raw.text ?? raw.q ?? raw.topic ?? "").trim();
+    out.query = firstNonEmpty(raw.query, raw.text, raw.q, raw.topic, raw.targetLabel, raw.summary);
   } else if (type === "done" || type === "incident") {
-    out.summary = String(raw.summary ?? raw.message ?? raw.reason ?? raw.result ?? raw.text ?? "").trim();
+    out.summary = firstNonEmpty(raw.summary, raw.message, raw.reason, raw.result, raw.text);
   }
-  if (!out.targetLabel && (raw.label || raw.target)) {
-    out.targetLabel = String(raw.label || raw.target);
+  if (!out.targetLabel && firstNonEmpty(raw.label, raw.target)) {
+    out.targetLabel = firstNonEmpty(raw.label, raw.target);
   }
   if (Array.isArray(raw.coords) && raw.coords.length >= 2) {
     out.x = Number(raw.coords[0]);
@@ -517,7 +567,14 @@ function createAutonomousRuntime({
         return { ok: true, detail: `Pressed ${action.text}.` };
       }
       if (type === "launch_app") {
-        const launched = await motor.apps.launchApp(String(action.text || ""), action.args);
+        const target = String(action.text || "").trim();
+        if (!target) {
+          return {
+            ok: false,
+            detail: 'launch_app requires a non-empty app name or URL in "text", e.g. {"type":"launch_app","text":"notepad"}.',
+          };
+        }
+        const launched = await motor.apps.launchApp(target, action.args);
         return { ok: launched.launched, detail: `Launched ${launched.name}.` };
       }
       if (type === "focus_window") {
@@ -895,7 +952,7 @@ function createAutonomousRuntime({
           }
 
           if (call.name === "desktop_action" || call.name === "os_utility") {
-            const action = { ...args };
+            const action = normalizeAction(args) || { ...args };
             const isUtility = UTILITY_TYPES.has(action.type);
             if (requiresConfirmation(autonomyMode, action, action.reasoning || "")) {
               const beforeImg = motor.liveScreen?.latestFrame?.()?.image || "";
@@ -2211,6 +2268,7 @@ function createAutonomousRuntime({
 module.exports = {
   createAutonomousRuntime,
   RUNTIME_SYSTEM_PROMPT,
+  normalizeAction,
   normalizeDecisionActions,
   bindSemanticActions,
   resolveProcedureActions,

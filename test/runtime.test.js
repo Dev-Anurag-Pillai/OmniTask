@@ -973,4 +973,26 @@ test("normalizeDecisionActions normalizes press/type/app/coords aliases and comp
 
   const fromTopLevel = normalizeDecisionActions({ type: "press", key: "enter" });
   assert.equal(fromTopLevel[0].text, "enter");
+
+  // Regression: echoed empty keys (text:"", path:"", targetLabel:"") must NEVER mask aliases or summary.
+  const { normalizeAction } = require("../src/omnitask/runtime/loop");
+  const fromEchoedLaunch = normalizeAction({
+    type: "launch_app",
+    x: 0, y: 0, toX: 0, toY: 0, dy: 0,
+    text: "", query: "", targetLabel: "", path: "", from: "", to: "",
+    summary: "Launch Ulaa browser to perform search.",
+  });
+  assert.equal(fromEchoedLaunch.text, "Ulaa browser");
+
+  const fromEmptyTextWithAlias = normalizeAction({ type: "launch_app", text: "", app: "excel" });
+  assert.equal(fromEmptyTextWithAlias.text, "excel");
+
+  const fromEmptyPress = normalizeAction({ type: "press", text: "", chord: "ctrl+l" });
+  assert.equal(fromEmptyPress.text, "ctrl+l");
+
+  const fromEmptyType = normalizeAction({ type: "type", text: "", url: "https://example.com" });
+  assert.equal(fromEmptyType.text, "https://example.com");
+
+  const fromEmptyFocus = normalizeAction({ type: "focus_window", text: "", window: "Ulaa" });
+  assert.equal(fromEmptyFocus.text, "Ulaa");
 });

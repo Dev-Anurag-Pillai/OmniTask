@@ -614,6 +614,16 @@ test("apps.findInstalledShortcut matches aliases and launchApp enforces safe HTT
   assert.equal(findInstalledShortcut("vscode", sample)?.name, "Visual Studio Code");
   assert.equal(findInstalledShortcut("nonexistent_xyz", sample), null);
 
+  // Regression: bare shortcut name like "Ulaa" must match descriptive phrases too
+  const bareList = [
+    { name: "Ulaa", key: "ulaa", path: "C:\\Ulaa.lnk" },
+    { name: "Microsoft Excel", key: "microsoft excel", path: "C:\\Excel.lnk" },
+  ];
+  assert.equal(findInstalledShortcut("Ulaa browser", bareList)?.name, "Ulaa");
+  assert.equal(findInstalledShortcut("Launch Ulaa browser to perform search.", bareList)?.name, "Ulaa");
+  assert.equal(findInstalledShortcut("open excel spreadsheet", bareList)?.name, "Microsoft Excel");
+  assert.equal(findInstalledShortcut("Slack for Desktop", [{ name: "Slack for Desktop", key: "slack for desktop", path: "C:\\Slack.lnk" }])?.name, "Slack for Desktop");
+
   const opened = [];
   const adapter = createAppsAdapter({ openExternal: async (uri) => opened.push(uri) });
   await adapter.launchApp("https://example.com/portal");

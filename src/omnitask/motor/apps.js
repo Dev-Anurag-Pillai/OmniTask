@@ -72,8 +72,7 @@ function scanStartMenuShortcuts({ maxDepth = 3, maxItems = 400 } = {}) {
   return found;
 }
 
-function findInstalledShortcut(target, list = scanStartMenuShortcuts()) {
-  const q = String(target || "").trim().toLowerCase();
+function matchShortcutExactOrFuzzy(q, list) {
   if (!q || q.length < 2) return null;
   const exact = list.find((s) => s.key === q);
   if (exact) return exact;
@@ -87,12 +86,68 @@ function findInstalledShortcut(target, list = scanStartMenuShortcuts()) {
     }
   }
 
-  // Prefer prefix match, then clean substring match.
   return (
     list.find((s) => s.key.startsWith(q)) ||
     list.find((s) => s.key.includes(q)) ||
     null
   );
+}
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function findInstalledShortcut(target, list = scanStartMenuShortcuts()) {
+  const q = String(target || "").trim().toLowerCase();
+  if (!q || q.length < 2) return null;
+
+  // 1. Direct match on the raw target string first (preserves names like "Slack for Desktop").
+  const direct = matchShortcutExactOrFuzzy(q, list);
+  if (direct) return direct;
+
+  // 2. Fallback: strip leading action verb, trailing purpose clause, and generic filler words
+  //    so phrases like "Launch Ulaa browser to perform search." resolve cleanly to "Ulaa".
+  const stripped = q
+    .replace(/^(?:launch|open|start|run)\s+/i, "")
+    .replace(/\s+(?:to|in order to|so that|for|and)\s+.*$/i, "")
+    .replace(/[.,!;]+$/g, "")
+    .trim();
+  if (stripped && stripped !== q) {
+    const afterStrip = matchShortcutExactOrFuzzy(stripped, list);
+    if (afterStrip) return afterStrip;
+  }
+
+  const core = stripped
+    .replace(/\b(?:the|app|application|browser|program|software|window)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (core && core !== stripped) {
+    const afterCore = matchShortcutExactOrFuzzy(core, list);
+    if (afterCore) return afterCore;
+  }
+
+  // 3. Whole-word match against aliases and installed shortcut keys (longest match wins).
+  const hay = core || stripped || q;
+  for (const [aliasKey, targets] of Object.entries(COMMON_APP_ALIASES)) {
+    if (aliasKey.length < 3) continue;
+    if (new RegExp(`\\b${escapeRegex(aliasKey)}\\b`, "i").test(hay)) {
+      for (const alias of targets) {
+        const hit =
+          list.find((s) => s.key === alias) ||
+          list.find((s) => s.key.includes(alias));
+        if (hit) return hit;
+      }
+    }
+  }
+
+  let best = null;
+  for (const s of list) {
+    if (!s.key || s.key.length < 3) continue;
+    if (new RegExp(`\\b${escapeRegex(s.key)}\\b`, "i").test(hay)) {
+      if (!best || s.key.length > best.key.length) best = s;
+    }
+  }
+  return best;
 }
 
 let win32Bindings = null;
